@@ -1,0 +1,124 @@
+.ii-board {
+  --ii-line:var(--background-modifier-border,#dfe3eb);
+  --ii-ink:var(--text-normal,#27364a);
+  --ii-muted:var(--text-muted,#536176);
+  --ii-accent:var(--interactive-accent,#3169c9);
+  --ii-base:var(--background-primary,#fff);
+  --ii-soft:var(--background-secondary,#f2f5f9);
+  container-type:inline-size;
+  position:relative;
+  isolation:isolate;
+  border:1px solid var(--ii-line);
+  border-radius:14px;
+  background:var(--ii-base);
+  margin:10px 0;
+  overflow:hidden;
+  line-height:normal;
+  user-select:none;
+  -webkit-user-select:none;
+  -webkit-touch-callout:none;
+}
+.ii-board [hidden]{display:none!important}
+.ii-board .ii-tools,.ii-board .ii-strip,.ii-board .ii-group {
+  display:flex;align-items:center;gap:2px;
+}
+.ii-board .ii-tools {
+  padding:5px 8px;
+  border-bottom:1px solid var(--ii-line);
+}
+.ii-board .ii-options {background:color-mix(in srgb,var(--ii-soft) 52%,var(--ii-base))}
+.ii-board .ii-strip {
+  flex:1;min-width:0;overflow-x:auto;scrollbar-width:thin;
+  scroll-padding:5px;gap:8px;
+}
+.ii-board .ii-group{flex:none}
+.ii-board .ii-end{margin-left:auto}
+.ii-board .ii-history {border-left:1px solid var(--ii-line);padding-left:6px}
+.ii-board .ii-tabs {background:var(--ii-soft);border-radius:10px;padding:3px}
+.ii-board button {
+  display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  color:var(--ii-muted);font-size:13px;font-weight:500;
+  min-width:34px;height:34px;flex:none;
+  padding:0 8px;margin:0;border:0;border-radius:8px;
+  cursor:pointer;background:transparent;box-shadow:none;
+  white-space:nowrap;
+}
+.ii-board button svg {width:17px;height:17px;stroke-width:1.8}
+.ii-board button:hover {background:var(--background-modifier-hover,#eaeef4);color:var(--ii-ink)}
+.ii-board button:disabled {opacity:.32;cursor:default}
+.ii-board button[aria-pressed=true]{
+  color:var(--ii-ink);
+  background:color-mix(in srgb,var(--ii-accent) 17%,var(--ii-base));
+}
+.ii-board .ii-tabs button[aria-pressed=true] {background:var(--ii-base);box-shadow:0 1px 4px #14284618}
+.ii-board .ii-tabs button{height:30px;border-radius:7px}
+.ii-board .ii-options button span {
+  width:17px;height:17px;border-radius:50%;display:block;
+  box-shadow:inset 0 0 0 1px #0001;
+}
+.ii-board .ii-options button:has(span){background:transparent}
+.ii-board .ii-options button[aria-pressed=true] span{
+  outline:2px solid var(--ii-muted);outline-offset:3px;
+}
+.ii-board .ii-options small {color:var(--ii-muted);font-size:12px;padding:0 6px}
+.ii-board .ii-done {
+  background:var(--ii-accent);color:var(--text-on-accent,white);
+  padding:0 11px;font-weight:600;
+}
+.ii-board .ii-done:hover {background:var(--interactive-accent-hover,#275eb2);color:var(--text-on-accent,white)}
+.ii-board .ii-launcher,.ii-board .ii-status {position:absolute;z-index:2;bottom:10px}
+.ii-board .ii-launcher {right:10px}
+.ii-board .ii-status {left:10px;max-width:calc(100% - 105px)}
+.ii-board .ii-edit,.ii-board .ii-info {
+  background:#ffffffed;color:#394c64;border:1px solid #dce2eb;
+  box-shadow:0 2px 7px #223c5e0e;border-radius:18px;padding:0 12px;
+}
+.ii-board .ii-edit:hover,.ii-board .ii-info:hover {background:white;color:#162c48}
+.ii-board .ii-info {font-size:12px;max-width:100%;height:auto;min-height:28px;white-space:normal;overflow-wrap:anywhere}
+.ii-board .ii-error {color:#b32629}
+.ii-board canvas {
+  display:block;width:100%;height:auto;
+  background:radial-gradient(#dae1eb 0.85px,transparent 1px) 0 0/20px 20px, white;
+}
+.ii-board canvas[data-paper="1"] {background:linear-gradient(#dce5ee 1px,transparent 1px),linear-gradient(90deg,#dce5ee 1px,transparent 1px),white}
+.ii-board canvas[data-paper="2"] {background:linear-gradient(#dce5ee 1px,transparent 1px) white}
+.ii-board canvas[data-paper="3"] {background:white}
+@media (pointer:coarse){
+  .ii-board button,.ii-board .ii-tabs button {min-width:40px;height:40px}
+}
+@container (max-width:610px){
+  .ii-board .ii-tabs span,.ii-board .ii-done span {display:none}
+  .ii-board .ii-tools {padding:4px}
+  .ii-board .ii-strip {gap:4px}
+  .ii-board .ii-group {gap:0}
+}
+@media print {
+  .ii-board .ii-tools,.ii-board .ii-launcher,.ii-board .ii-status {display:none!important}
+  .ii-board .ii-viewport {aspect-ratio:auto!important;overflow:visible!important}
+  .ii-board .ii-viewport canvas {width:100%!important}
+}
+dialog.ii-dialog {
+  background:var(--background-primary,white);
+  color:var(--text-normal);
+  padding:0;border:0;border-radius:14px;
+  margin:auto;width:min(96vw, calc((100dvh - 145px) * 1.875));
+  max-height:96dvh;max-width:96vw;
+  box-shadow:0 12px 60px #0003;
+}
+dialog.ii-dialog::backdrop {background:#0d172bb0}
+.ii-dialog .ii-board {margin:0}
+.ii-board .ii-viewport {width:100%;aspect-ratio:1200/640;overflow:auto;overscroll-behavior:contain;position:relative}
+.ii-board .ii-viewport canvas {max-width:none;max-height:none;display:block}
+.ii-board .ii-viewport canvas[data-paper="1"] {background-size:calc(100% / 30) 24px}
+.ii-board .ii-viewport canvas[data-paper="2"] {background-size:100% 32px}
+dialog.ii-pair {width:min(460px,92vw);padding:22px;line-height:1.55}
+.ii-pair h3 {margin:0}
+.ii-pair textarea {width:100%;height:110px;resize:vertical;font-size:13px;word-break:break-all}
+.ii-pair .ii-group {display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
+.ii-pair .ii-group button {min-height:38px}
+
+/* Sketchleaf has its own edit controls. Leave other Live Preview blocks alone. */
+.cm-preview-code-block:is(.cm-lang-inline-ink,.cm-lang-sketchleaf):has(.sketchleaf-board) .edit-block-button,
+.cm-preview-code-block:is(.cm-lang-inline-ink,.cm-lang-sketchleaf):has(.sketchleaf-board) > .embed-actions:has(> .edit-block-button:only-child) {
+  display: none !important;
+}

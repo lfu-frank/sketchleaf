@@ -1,0 +1,9 @@
+{
+  "id": "sketchleaf",
+  "name": "Sketchleaf",
+  "version": "0.8.0",
+  "minAppVersion": "1.6.0",
+  "description": "Draw and annotate inline boards in Markdown notes, save strokes as SVG files, and preview a board on a second device.",
+  "author": "franklin",
+  "isDesktopOnly": false
+}

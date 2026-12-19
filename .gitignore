@@ -1,0 +1,5 @@
+node_modules/
+dist/
+.DS_Store
+# Local acceptance notes may include private vault names.
+RELEASES.md
