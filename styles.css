@@ -122,3 +122,21 @@ dialog.ii-pair {width:min(460px,92vw);padding:22px;line-height:1.55}
 .cm-preview-code-block:is(.cm-lang-inline-ink,.cm-lang-sketchleaf):has(.sketchleaf-board) > .embed-actions:has(> .edit-block-button:only-child) {
   display: none !important;
 }
+.ii-board .ii-common {border-right:1px solid var(--ii-line);padding-right:5px}
+.ii-board .ii-viewport {overflow:hidden}
+.ii-board .ii-viewport canvas {width:100%;height:100%;-webkit-touch-callout:none}
+.ii-board .ii-tools button {touch-action:manipulation}
+dialog.ii-text {width:min(420px,92vw);padding:18px}
+.ii-text textarea {resize:vertical;width:100%;font:16px/1.45 var(--font-text,sans-serif);min-height:94px;user-select:text;-webkit-user-select:text}
+.ii-text-row {display:flex;align-items:center;gap:10px;margin-top:12px;justify-content:flex-end}
+.ii-text-row :is(button,select){min-height:40px}
+.ii-text .ii-delete {color:var(--text-error);margin-right:auto}
+@media (pointer:coarse){
+  .ii-board .ii-tools button {height:44px;min-width:44px}
+  .ii-board .ii-tabs span {display:none}
+}
+.ii-board .ii-common {position:sticky;left:0;z-index:1;background:var(--ii-base)}
+.ii-board .ii-options .ii-group:first-child {position:sticky;left:0;z-index:1;background:var(--ii-base)}
+@container (max-width:400px){
+  .ii-board .ii-common {position:static}
+}

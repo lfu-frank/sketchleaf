@@ -1,6 +1,9 @@
 const {Plugin, PluginSettingTab, Setting, getLanguage, MarkdownRenderChild, Notice, TFile, setIcon} = require('obsidian')
 const chinese=(getLanguage?.()||document.documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
 const english={
+  '文本框':'Text box','输入文字':'Type here','字号':'Font size','文字颜色':'Text color','保存文字':'Save text','删除文字':'Delete text',
+  '画板已变化，请重新打开文本框':'Board changed. Reopen the text box.',
+  '适应全部':'Fit all','平移画布':'Pan board','文字与自由画布':'Text and free canvas',
   "坐标异常": "Invalid coordinates",
   "压感异常": "Invalid pressure",
   "坐标超出画板": "Coordinates outside board",
@@ -134,8 +137,29 @@ function svgLine(l){
   return '<g visibility="hidden" data-widths="'+l.widths.join(',')+'">'+base+'</g>\n'+
     l.points.slice(1).map((pt,i)=>'<path stroke="'+l.color+'" stroke-width="'+l.widths[i+1]+'" d="M'+l.points[i]+' L'+pt+'"/>\n').join('')
 }
+// Keep a fixed-size display surface. Only content bounds affect the SVG extent.
+const LIMIT=10000000
+const validPoint=p=>Array.isArray(p)&&p.length===2&&p.every(n=>Number.isInteger(n)&&Math.abs(n)<=LIMIT)
+const cleanText=s=>typeof s==='string'&&s.length>0&&s.length<=2000&&!/[\u0000-\u0008\u000b-\u001f\ufffe\uffff]/u.test(s)
+function esc(s){return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
+function svgText(l){
+  const [[x,y],[u,v]]=l.points
+  const spans=l.text.split('\n').map((row,i)=>'<tspan x="'+x+'" y="'+(y+l.size+i*Math.round(l.size*1.35))+'">'+esc(row)+'</tspan>').join('')
+  return '<text id="s'+l.id+'" data-box="'+[x,y,u,v].join(',')+'" fill="'+l.color+'" font-size="'+l.size+'" font-family="sans-serif" xml:space="preserve">'+spans+'</text>\n'
+}
+function extent(lines){
+  const {left,top,right,bottom}=bounds(lines)
+  const x=left<0?left-32:0,y=top<0?top-32:0
+  const width=(right>1200?right+32:1200)-x
+  const h=lines.height||640
+  return {x,y,width,height:(bottom>h?bottom+32:h)-y}
+}
 function encode(lines){
-  return header.replaceAll("640",String(lines.height||640))+lines.map(svgLine).join('')+'</svg>\n'
+  const {x,y,width,height}=extent(lines)
+  const start=x===0&&y===0&&width===1200&&height===(lines.height||640)
+    ?header.replaceAll("640",String(height))
+    :'<svg xmlns="http://www.w3.org/2000/svg" viewBox="'+[x,y,width,height].join(' ')+'" width="'+width+'" height="'+height+'" data-base="'+(lines.height||640)+'" fill="none" stroke-linecap="round" stroke-linejoin="round">\n<rect x="'+x+'" y="'+y+'" width="'+width+'" height="'+height+'" fill="white"/>\n'
+  return start+lines.map(l=>l.text?svgText(l):svgLine(l)).join('')+'</svg>\n'
 }
 function smooth(line){
   const points=line.points
@@ -161,7 +185,11 @@ function cut(line,path,radius){
   point(line.points[0],line.widths?.[0])
   for(let i=1;i<line.points.length;i++){
     const [x,y]=line.points[i-1],[u,v]=line.points[i]
-    const n=Math.max(1,Math.ceil(Math.hypot(u-x,v-y)/Math.max(2,r/3)))
+    if(Math.min(x,u)>box.right+r||Math.max(x,u)<box.left-r||Math.min(y,v)>box.bottom+r||Math.max(y,v)<box.top-r){
+      point([u,v],line.widths?.[i])
+      continue
+    }
+    const n=clamp(Math.ceil(Math.hypot(u-x,v-y)/Math.max(2,r/3)),1,8192)
     for(let j=1;j<=n;j++)point([Math.round(x+(u-x)*j/n),Math.round(y+(v-y)*j/n)],line.widths?.[i])
   }
   if(!hit)return null
@@ -170,24 +198,34 @@ function cut(line,path,radius){
 function decode(data) {
   const lines = []
   lines.height=Number(data.match(/viewBox="0 0 1200 (640|1280|1920|2560)"/)?.[1]||640)
-  for (const [,pressure,id,link,color,width,opacity,points] of data.matchAll(/(?:<g visibility="hidden" data-widths="([0-9,]+)">)?<polyline id="s([a-f0-9]{24})"(?: data-link="((?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3]))")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"( stroke-opacity="0\.42")? points="([0-9., ]+)"\/>/g)) {
+  const base=data.match(/data-base="(640|1280|1920|2560)"/)
+  if(base)lines.height=Number(base[1])
+  const order=new Map()
+  for(const m of data.matchAll(/<text id="s([a-f0-9]{24})" data-box="([-0-9,]+)" fill="(#[a-f0-9]{6})" font-size="(18|24|32|40|56|72)" font-family="sans-serif" xml:space="preserve">([^\n]*)<\/text>/g)){
+    const [,id,box,color,size,body]=m
+    const [x,y,u,v]=box.split(',').map(Number)
+    const text=Array.from(body.matchAll(/<tspan [^>]+>([^<]*)<\/tspan>/g),span=>span[1].replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&')).join('\n')
+    if(!cleanText(text)||!validPoint([x,y])||!validPoint([u,v]))throw Error(t('画板数据无效'))
+    lines.push({id,text,color,size:Number(size),width:1,points:[[x,y],[u,v]]})
+    order.set(id,m.index)
+  }
+  for (const match of data.matchAll(/(?:<g visibility="hidden" data-widths="([0-9,]+)">)?<polyline id="s([a-f0-9]{24})"(?: data-link="((?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3]))")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"( stroke-opacity="0\.42")? points="([-0-9., ]+)"\/>/g)) {
+    const [,pressure,id,link,color,width,opacity,points]=match
+    order.set(id,match.index)
     const pairs = points.split(' ').map(p => p.split(',').map(Number))
     if (pairs.some(p=>p.length!==2 || !p.every(Number.isFinite))) throw Error(t('坐标异常'))
     const widths=pressure?.split(',').map(Number)
     if(widths&&(widths.length!==pairs.length||widths.some(w=>!Number.isInteger(w)||w<1||w>32)))throw Error(t('压感异常'))
-    if(pairs.some(([x,y])=>x<0||x>1200||y<0||y>lines.height))throw Error(t('坐标超出画板'))
+    if(!pairs.every(validPoint))throw Error(t('坐标超出画板'))
     lines.push({id,link,widths,color,width:Number(width),marker:!!opacity,points:pairs})
   }
+  lines.sort((a,b)=>order.get(a.id)-order.get(b.id))
   if (encode(lines)!==data) throw Error(t('文件格式已改变，停止写入'))
   return lines
 }
 // Apply only explicit changes. Preserve strokes added by other views or devices.
 function apply(lines,change) {
-  if(change.extend){
-    const result=lines.slice()
-    result.height=Math.min(2560,(lines.height||640)+640)
-    return result
-  }
+
   const removed = new Set(change.remove.map(l=>l.id))
   const result = lines.filter(l=>!removed.has(l.id))
   const ids = new Set(result.map(l=>l.id))
@@ -256,6 +294,7 @@ class Board {
   }
 }
 function near([x,y],line,radius) {
+  if(line.text)return inside(bounds([line]),[x,y],radius)
   return line.points.some(([a,b],i,p)=>{
     const [c,d]=p[i+1]||p[i]
     const dx=c-a, dy=d-b
@@ -274,7 +313,7 @@ function geometry(mode,start,end,height=640) {
   })
   if(mode==='arrow'){
     const theta=Math.atan2(v-y,u-x),len=Math.min(26,Math.hypot(v-y,u-x)*0.35)
-    const wing=d=>[clamp(Math.round(u-len*Math.cos(theta+d)),0,1200),clamp(Math.round(v-len*Math.sin(theta+d)),0,height)]
+    const wing=d=>[clamp(Math.round(u-len*Math.cos(theta+d)),-LIMIT,LIMIT),clamp(Math.round(v-len*Math.sin(theta+d)),-LIMIT,LIMIT)]
     return [start,end,wing(.48),end,wing(-.48)]
   }
   return [start,end]
@@ -291,7 +330,7 @@ function inside({left,top,right,bottom},[x,y],pad=0){
 }
 function offset(lines,dx,dy,height=640){
   const {left,top,right,bottom}=bounds(lines)
-  return [clamp(dx,-left,1200-right),clamp(dy,-top,height-bottom)]
+  return [clamp(dx,-LIMIT-left,LIMIT-right),clamp(dy,-LIMIT-top,LIMIT-bottom)]
 }
 const pens=[t('墨黑'),t('蓝色'),t('红色'),t('绿色')]
 const markers=['#ffd426','#51cefc','#ff7aaf','#58de93']
@@ -356,50 +395,113 @@ function polygonContains(path,[x,y]){
   return inPoly
 }
 function installZoom(panel){
-  const {canvas,viewport}=panel
-  const touches=new Map()
-  let pinch
-  function metrics(){
-    const [[x,y],[u,v]]=[...touches.values()]
-    const r=viewport.getBoundingClientRect()
-    return {dist:Math.max(1,Math.hypot(x-u,y-v)),x:(x+u)/2-r.left,y:(y+v)/2-r.top}
-  }
+  const {canvas,root}=panel
+  const fingers=new Map()
+  let last,drag,owner
   panel.zoom=1
+  panel.x=panel.y=0
+  panel.world=(x,y)=>[panel.x+x/panel.zoom,panel.y+y/panel.zoom]
   panel.zoomTo=(z,from,to)=>{
-    const factor=clamp(z,1,4)/panel.zoom
-    panel.zoom*=factor
-    canvas.style.width=panel.zoom*100+'%'
-    viewport.scrollLeft=(viewport.scrollLeft+from.x)*factor-to.x
-    viewport.scrollTop=(viewport.scrollTop+from.y)*factor-to.y
+    const [x,y]=panel.world(from.x,from.y)
+    panel.zoom=clamp(z,.05,6)
+    panel.x=clamp(x-to.x/panel.zoom,-LIMIT,LIMIT)
+    panel.y=clamp(y-to.y/panel.zoom,-LIMIT,LIMIT)
     panel.zoomBtn.textContent=Math.round(panel.zoom*100)+'%'
+    panel.paint()
   }
-  const update=e=>{
-    if(!panel.editing||e.pointerType!=='touch'||panel.prefs.mode==='pan'||(panel.active&&!panel.active.touch))return
-    if(e.type==='pointerdown'){
-      touches.set(e.pointerId,[e.clientX,e.clientY])
+  panel.fit=()=>{
+    const items=panel.board.mirror?.lines||panel.board.lines
+    const {x,y,width,height}=extent(items)
+    panel.zoom=Math.min(1200/width,640/height)
+    panel.x=x+(width-1200/panel.zoom)/2
+    panel.y=y+(height-640/panel.zoom)/2
+    panel.zoomBtn.textContent=Math.round(panel.zoom*100)+'%'
+    panel.paint()
+  }
+  function local(e){
+    const r=canvas.getBoundingClientRect()
+    return {x:(e.clientX-r.left)*1200/r.width,y:(e.clientY-r.top)*640/r.height}
+  }
+  function metrics(){
+    const [a,b]=fingers.values()
+    return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),x:(a.x+b.x)/2,y:(a.y+b.y)/2}
+  }
+  // A toolbar press owns its entire gesture. Never turn its second contact into a click.
+  const rejected=new Set()
+  const stop=e=>{e.stopImmediatePropagation();if(e.cancelable)e.preventDefault()}
+  root.addEventListener('pointerdown',e=>{
+    const btn=e.target.closest('button')
+    if(owner!==undefined||btn&&(panel.active||fingers.size||drag)){
+      rejected.add(e.pointerId)
+      stop(e)
+      return
+    }
+    rejected.delete(e.pointerId)
+    if(btn){
+      owner=e.pointerId
+      btn.setPointerCapture?.(owner)
+    }
+  },true)
+  root.addEventListener('click',e=>{
+    if(rejected.has(e.pointerId)||panel.active||drag||fingers.size||owner!==undefined)stop(e)
+  },true)
+  function end(e){
+    if(owner===e.pointerId)owner=undefined
+    if(drag?.id===e.pointerId)drag=null
+    if(fingers.delete(e.pointerId))last=null
+  }
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])root.addEventListener(name,end,true)
+  panel.clearGesture=()=>{fingers.clear();last=drag=null;owner=undefined;rejected.clear()}
+  canvas.addEventListener('pointerdown',e=>{
+    if(!panel.editing)return
+    const touch=e.pointerType==='touch'
+    if(panel.active&&!panel.active.touch||drag&&!drag.touch){stop(e);return}
+    if(!touch&&last){stop(e);return}
+    if(!touch&&e.pointerType==='pen'){
+      if(panel.active?.touch)panel.abort()
+      fingers.clear()
+      drag=null
+    }
+    if(touch){
+      if(fingers.size>=2){stop(e);return}
+      fingers.set(e.pointerId,local(e))
       canvas.setPointerCapture(e.pointerId)
-      if(touches.size===2){
-        clearTimeout(panel.active?.timer)
-        panel.active=null
-        panel.paint()
-        pinch=metrics()
-      }
-    }else if(touches.has(e.pointerId)){
-      if(e.type==='pointermove'){
-        touches.set(e.pointerId,[e.clientX,e.clientY])
-        if(pinch&&touches.size===2){
-          const next=metrics()
-          panel.zoomTo(panel.zoom*next.dist/pinch.dist,pinch,next)
-          pinch=next
-        }
-      }else{
-        touches.delete(e.pointerId)
-        if(touches.size<2)pinch=null
+      if(fingers.size===2){
+        panel.abort()
+        drag=null
+        last=metrics()
+        stop(e)
+        return
       }
     }
-    if(pinch)e.stopImmediatePropagation()
-  }
-  for(const type of ['pointerdown','pointermove','pointerup','pointercancel','lostpointercapture'])canvas.addEventListener(type,update,true)
+    if(panel.prefs.mode==='pan'){
+      drag={id:e.pointerId,touch,at:local(e)}
+      canvas.setPointerCapture(e.pointerId)
+      stop(e)
+    }
+  },true)
+  canvas.addEventListener('pointermove',e=>{
+    if(panel.active&&!panel.active.touch)return
+    if(fingers.has(e.pointerId))fingers.set(e.pointerId,local(e))
+    if(last&&fingers.size===2){
+      const next=metrics()
+      panel.zoomTo(panel.zoom*next.dist/last.dist,last,next)
+      last=next
+      stop(e)
+    }else if(drag?.id===e.pointerId){
+      const next=local(e)
+      panel.zoomTo(panel.zoom,drag.at,next)
+      drag.at=next
+      stop(e)
+    }
+  },true)
+  canvas.addEventListener('wheel',e=>{
+    if(!panel.editing||panel.active||panel.prefs.mode!=='pan'&&!e.ctrlKey)return
+    e.preventDefault();e.stopPropagation()
+    const pos=local(e)
+    if(e.ctrlKey)panel.zoomTo(panel.zoom*Math.exp(-e.deltaY/200),pos,pos)
+    else panel.zoomTo(panel.zoom,pos,{x:pos.x-e.deltaX,y:pos.y-e.deltaY})
+  },{passive:false})
 }
 class Panel extends MarkdownRenderChild {
   constructor(el,board,parent=null) { super(el); this.board=board;this.parent=parent }
@@ -429,29 +531,34 @@ class Panel extends MarkdownRenderChild {
       btn.onclick=()=>{if(!this.active) {act(); this.draw()}}
       return btn
     }
-    this.shapePage=['auto','connect',...shapes].includes(this.prefs.mode)
+    this.shapePage=this.prefs.shapePage||false
     const tab=(title,icon,shape)=>{const btn=button(title,icon,()=>{
-      this.shapePage=shape
+      this.shapePage=this.prefs.shapePage=shape
       this.selected.clear()
-      this.prefs.mode=shape?'line':'pen'
+      this.prefs.mode=shape?this.prefs.lastShape||'line':this.prefs.lastInk||'pen'
     })
       btn.createEl('span').textContent=title
       return btn
     }
     this.inkTab=tab(t('书写'),'pencil',false)
     this.shapeTab=tab(t('图形'),'shapes',true)
-    group=this.inkGroup=strip.createDiv({cls:'ii-group'})
+    group=strip.createDiv({cls:'ii-group ii-common'})
     this.tools=new Map()
     const tool=(mode,label,icon)=>{
       this.tools.set(mode,button(label,icon,()=>{
         this.selected.clear()
-        this.prefs.mode=this.prefs.mode===mode?(this.shapePage?(mode==='pan'?'line':mode):'pen'):mode
+        const p=this.prefs
+        const common=['erase','cut','pan','text'].includes(mode)
+        if(!common)p[this.shapePage?'lastShape':'lastInk']=mode
+        p.mode=common&&p.mode===mode?(this.shapePage?p.lastShape||'line':p.lastInk||'pen'):mode
       }))
     }
-    tool('pen',t('画笔'),'pen-tool')
-    tool('marker',t('荧光笔'),'highlighter')
     tool('erase',t('整笔擦除'),'eraser')
     tool('cut',t('局部擦除'),'scissors')
+    tool('text',t('文本框'),'type')
+    group=this.inkGroup=strip.createDiv({cls:'ii-group'})
+    tool('pen',t('画笔'),'pen-tool')
+    tool('marker',t('荧光笔'),'highlighter')
     tool('select',t('框选笔迹'),'square-dashed')
     tool('lasso',t('套索选择'),'lasso')
     group=this.shapeGroup=strip.createDiv({cls:'ii-group'})
@@ -471,8 +578,7 @@ class Panel extends MarkdownRenderChild {
       if(this.parent){this.parent.dialog.close();return}
       this.editing=false
       this.selected.clear()
-      this.viewport.scrollLeft=0
-      this.zoomTo(1,{x:0,y:0},{x:0,y:0})
+      this.clearGesture()
     }
     this.done=button(this.parent?t('退出大画板'):t('完成编辑'),'check',leave)
     this.done.className='ii-done'
@@ -480,14 +586,14 @@ class Panel extends MarkdownRenderChild {
     const row=this.row=root.createDiv({cls:'ii-tools ii-options'})
     const options=row.createDiv({cls:'ii-strip'})
     group=options.createDiv({cls:'ii-group'})
-    tool('pan',t('滚动笔记'),'hand')
+    tool('pan',t('平移画布'),'hand')
     this.touch=button(t('允许手指绘图'),'fingerprint',()=>{this.prefs.finger=!this.prefs.finger})
     group=this.palette=options.createDiv({cls:'ii-group'})
     this.swatches=colors.map((color,i)=>{
       const btn=button(pens[i],null,()=>{
         const p=this.prefs
         if(p.mode==='marker')p.marker=i
-        else {p.ink=i;if(p.mode==='cut'||p.mode==='erase'||p.mode==='pan')p.mode=this.shapePage?'line':'pen'}
+        else {p.ink=i;if(p.mode==='cut'||p.mode==='erase'||p.mode==='pan')p.mode=this.shapePage?p.lastShape||'line':p.lastInk||'pen'}
       })
       btn.createEl('span')
       return btn
@@ -504,16 +610,11 @@ class Panel extends MarkdownRenderChild {
       for(const v of b.views){v.paper=this.paper;v.draw()}
     })
     this.zoomBtn=button(t('缩放画布'),null,()=>{
-      const center={x:this.viewport.clientWidth/2,y:this.viewport.clientHeight/2}
+      const center={x:600,y:320}
       this.zoomTo(this.zoom>=3?1:Math.floor(this.zoom)+1,center,center)
     })
     this.zoomBtn.textContent='100%'
-    this.grow=button(t('向下加长画布'),'panel-bottom-open',()=>{
-      if(b.ready&&this.height<2560){
-        b.change({extend:true},false)
-        this.viewport.scrollTop=this.viewport.scrollHeight
-      }
-    })
+    this.fitBtn=button(t('适应全部'),'scan',()=>this.fit())
     this.liveBtn=button(t('实时预览'),'radio',()=>pair(this))
     this.liveBtn.disabled=!b.ready
     group=this.statusBox=root.createDiv({cls:'ii-status'})
@@ -534,10 +635,11 @@ class Panel extends MarkdownRenderChild {
     canvas.tabIndex=-1
     this.ctx=canvas.getContext('2d')
     installZoom(this)
+    if(this.parent){this.x=this.parent.x;this.y=this.parent.y;this.zoom=this.parent.zoom}
     for(const name of ['mousedown','click','dblclick','pointerdown','touchstart']) root.addEventListener(name,e=>e.stopPropagation())
     canvas.onpointerdown=e=>{
       const p=this.prefs
-      if(!this.editing||(b.mirror&&!b.mirror.sender)||!b.ready || this.active || p.mode==='pan' || (e.pointerType==='touch'&&!p.finger) || (e.button!==0&&e.button!==5)) return
+      if(!this.editing||(b.mirror&&!b.mirror.sender)||!b.ready || this.active || p.mode==='pan' || (e.pointerType==='touch'&&!p.finger&&p.mode!=='text') || (e.button!==0&&e.button!==5)) return
       e.preventDefault()
       canvas.focus({preventScroll:true})
       canvas.setPointerCapture(e.pointerId)
@@ -554,9 +656,78 @@ class Panel extends MarkdownRenderChild {
       } else this.sample(e)
     }
     canvas.onpointerup=e=>{if(this.active?.pid===e.pointerId){this.sample(e);this.finish()}}
-    canvas.onpointercancel=canvas.onlostpointercapture=e=>{if(this.active?.pid===e.pointerId)this.finish()}
+    canvas.onpointercancel=canvas.onlostpointercapture=e=>{if(this.active?.pid===e.pointerId)this.abort()}
     this.draw()
     b.sync()
+  }
+  abort(){
+    clearTimeout(this.active?.timer)
+    this.active=null
+    if(this.prefs.mode==='text')this.selected.clear()
+    this.paint()
+    this.board.mirror?.publish()
+  }
+  findText(at){
+    return this.board.lines.slice().reverse().find(l=>l.text&&inside(bounds([l]),at,6/this.zoom))
+  }
+  editText(at){
+    if(this.textDialog)return
+    const b=this.board
+    const old=this.findText(at)
+    const [x,y]=old?.points[0]||at
+    const d=this.textDialog=this.root.ownerDocument.body.createEl('dialog',{cls:'ii-dialog ii-text'})
+    d.setAttribute('aria-label',t('文本框'))
+    d.onclose=()=>{d.remove();this.textDialog=null}
+    const input=d.createEl('textarea',{attr:{'aria-label':t('文本框'),placeholder:t('输入文字'),rows:4,maxlength:2000}})
+    input.value=old?.text||''
+    const row=d.createDiv({cls:'ii-text-row'})
+    const sizes=row.createEl('select',{attr:{'aria-label':t('字号')}})
+    for(const size of [18,24,32,40,56,72]){
+      sizes.createEl('option',{attr:{value:String(size)}}).textContent=size+' px'
+    }
+    sizes.value=String(old?.size||this.textSize||32)
+    const palette=row.createEl('select',{attr:{'aria-label':t('文字颜色')}})
+    colors.forEach((c,i)=>{palette.createEl('option',{attr:{value:c}}).textContent=pens[i]})
+    palette.value=old?.color||colors[this.prefs.ink]
+    const actions=d.createDiv({cls:'ii-text-row'})
+    const button=(title,action)=>{
+      const btn=actions.createEl('button',{attr:{type:'button'}})
+      btn.textContent=title
+      btn.onclick=action
+      return btn
+    }
+    const commit=add=>{
+      if(!d.open)return
+      if((b.mirror&&!b.mirror.sender)||old&&!b.lines.some(l=>l.id===old.id)){
+        new Notice(t('画板已变化，请重新打开文本框'))
+        return
+      }
+      b.change({remove:old?[old]:[],add})
+      d.close()
+    }
+    if(old)button(t('删除文字'),()=>commit([])).className='ii-delete'
+    button(t('取消'),()=>d.close())
+    const save=()=>{
+      const text=input.value
+      if(!text.trim()||!cleanText(text)){input.focus();return}
+      const size=this.textSize=Number(sizes.value)
+      const rows=text.split('\n')
+      const c=this.ctx
+      c.save();c.font=size+'px sans-serif'
+      const w=Math.ceil(Math.max(...rows.map(s=>c.measureText(s).width)))+4
+      c.restore()
+      const h=Math.round(size*1.35)*rows.length
+      const points=[[x,y],[x+w,y+h]]
+      if(!points.every(validPoint)){new Notice(t('坐标超出画板'));return}
+      commit([{id:uid(),text,size,width:1,color:palette.value,points}])
+    }
+    button(t('保存文字'),save).className='mod-cta'
+    d.onkeydown=e=>{
+      e.stopPropagation()
+      if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();save()}
+    }
+    d.showModal()
+    input.focus()
   }
   expand(){
     const dialog=this.dialog=this.root.ownerDocument.body.createEl('dialog',{cls:'ii-dialog'})
@@ -569,10 +740,11 @@ class Panel extends MarkdownRenderChild {
   collapse(){
     if(!this.dialog)return
     this.dialog.onclose=null
+    this.x=this.child.x;this.y=this.child.y;this.zoom=this.child.zoom
     this.child.unload()
     this.dialog.remove()
     this.dialog=this.child=null
-    this.shapePage=['auto','connect',...shapes].includes(this.prefs.mode)
+    this.shapePage=this.prefs.shapePage||false
     this.draw()
   }
   history(redo){
@@ -584,11 +756,6 @@ class Panel extends MarkdownRenderChild {
   transform(dx,dy,copy=false,remove=false){
     const lines=this.selection()
     if(!lines.length)return
-    if(copy){
-      const box=bounds(lines)
-      if(box.right+dx>1200)dx=-dx
-      if(box.bottom+dy>lines.height)dy=-dy
-    }
     const [tx,ty]=offset(lines,dx,dy,this.height)
     if(!remove&&!tx&&!ty)return
     const add=remove?[]:lines.map(l=>({...l,id:uid(),points:l.points.map(([x,y])=>[x+tx,y+ty])}))
@@ -603,7 +770,7 @@ class Panel extends MarkdownRenderChild {
   sample(e) {
     const rect=this.canvas.getBoundingClientRect()
     if(!rect.width||!rect.height)return
-    const p=[clamp(Math.round((e.clientX-rect.left)*1200/rect.width),0,1200),clamp(Math.round((e.clientY-rect.top)*this.height/rect.height),0,this.height)]
+    const p=this.world(clamp((e.clientX-rect.left)*1200/rect.width,0,1200),clamp((e.clientY-rect.top)*640/rect.height,0,640)).map(n=>clamp(Math.round(n),-LIMIT,LIMIT))
     const a=this.active
     if(!a.start){
       a.start=p
@@ -616,6 +783,15 @@ class Panel extends MarkdownRenderChild {
     if(a.end&&a.end[0]===p[0]&&a.end[1]===p[1])return
     this.board.mirror?.publish()
     a.end=p
+    if(a.mode==='text'){
+      a.label??=this.findText(a.start)
+      if(a.label&&Math.hypot(p[0]-a.start[0],p[1]-a.start[1])*this.zoom*rect.width/1200>6){
+        this.selected=new Set([a.label.id])
+        a.mode='move'
+        this.preview()
+      }
+      return
+    }
     if(a.mode==='lasso'){
       a.loop??=[]
       a.loop.push(p)
@@ -626,13 +802,20 @@ class Panel extends MarkdownRenderChild {
     if(a.mode==='cut'){
       a.path??=[]
       a.path.push(p)
-      a.radius=14*1200/rect.width
+      a.radius=14*1200/rect.width/this.zoom
       this.preview()
       return
     }
     if(a.mode==='erase'){
       const count=a.hidden.size
-      for(const l of this.board.lines) if(near(p,l,12*1200/rect.width)) a.hidden.add(l.id)
+      const r=12*1200/rect.width/this.zoom
+      const [x,y]=a.previous||p
+      const n=clamp(Math.ceil(Math.hypot(p[0]-x,p[1]-y)/r),1,160)
+      for(let i=1;i<=n;i++){
+        const at=[x+(p[0]-x)*i/n,y+(p[1]-y)*i/n]
+        for(const l of this.board.lines)if(!a.hidden.has(l.id)&&near(at,l,r))a.hidden.add(l.id)
+      }
+      a.previous=p
       if(count!==a.hidden.size)this.preview()
       return
     }
@@ -673,6 +856,7 @@ class Panel extends MarkdownRenderChild {
     if(!a)return
     clearTimeout(a.timer)
     this.active=null
+    if(a.mode==='text'){this.editText(a.start);return}
     if(a.mode==='lasso'){
       if(a.loop?.length>2)for(const l of this.board.lines)if(l.points.every(pt=>polygonContains(a.loop,pt)))this.selected.add(l.id)
       this.draw()
@@ -686,17 +870,23 @@ class Panel extends MarkdownRenderChild {
     }
     if(a.mode==='move'){
       this.transform(a.end[0]-a.start[0],a.end[1]-a.start[1])
+      if(a.label)this.selected.clear()
       this.draw()
       return
     }
     if(a.mode==='cut'){
       const remove=[],add=[]
       for(const line of this.board.lines){
+        if(line.text)continue
         const pieces=cut(line,a.path,a.radius)
         if(pieces){remove.push(line);add.push(...pieces)}
       }
       if(remove.length)this.board.change({remove,add})
       else this.draw()
+      return
+    }
+    if((shapes.includes(a.mode)||a.mode==='connect')&&a.start[0]===a.end[0]&&a.start[1]===a.end[1]){
+      this.draw()
       return
     }
     if(a.mode==='auto')a.line.points=recognize(a.line.points,this.height)
@@ -710,6 +900,16 @@ class Panel extends MarkdownRenderChild {
   }
   stroke(line,points=line.points) {
     const c=this.ctx
+    if(line.text){
+      const [x,y]=line.points[0]
+      c.save()
+      c.font=line.size+'px sans-serif'
+      c.fillStyle=line.color
+      c.textBaseline='alphabetic'
+      line.text.split('\n').forEach((text,i)=>c.fillText(text,x,y+line.size+i*Math.round(line.size*1.35)))
+      c.restore()
+      return
+    }
     c.strokeStyle=line.color
     c.globalAlpha=line.marker ? .42 : 1
     c.lineWidth=line.width
@@ -730,14 +930,23 @@ class Panel extends MarkdownRenderChild {
     const c=this.ctx,a=this.active
     const mirror=this.board.mirror
     const content=mirror?.lines||this.board.lines
-    const h=content.height||640
-    if(this.height!==h){
-      this.height=h
-      this.canvas.height=h*2
-      c.setTransform(2,0,0,2,0,0)
+    this.height=640
+    c.setTransform(2,0,0,2,0,0)
+    c.clearRect(0,0,1200,640)
+    if(!this.editing){
+      const {x,y,width,height}=extent(content)
+      this.zoom=Math.min(1200/width,640/height)
+      this.x=x+(width-1200/this.zoom)/2
+      this.y=y+(height-640/this.zoom)/2
     }
-    c.clearRect(0,0,1200,h)
-    const selecting=['select','lasso'].includes(this.prefs.mode)
+    this.zoomBtn.textContent=Math.round(this.zoom*100)+'%'
+    c.scale(this.zoom,this.zoom)
+    c.translate(-this.x,-this.y)
+    const grid=(this.paper===0?32:40)*this.zoom
+    const step=grid<16?grid*Math.ceil(16/grid):grid
+    this.canvas.style.backgroundSize=step/12+'% '+step/6.4+'%'
+    this.canvas.style.backgroundPosition=(-this.x*this.zoom%step)/(1200-step)*100+'% '+(-this.y*this.zoom%step)/(640-step)*100+'%'
+    const selecting=a?.mode==='move'||['select','lasso'].includes(this.prefs.mode)
     const lines=selecting?this.selection():[]
     const [dx,dy]=a?.mode==='move'?offset(lines,a.end[0]-a.start[0],a.end[1]-a.start[1],this.height):[0,0]
     for(const line of content){
@@ -746,7 +955,7 @@ class Panel extends MarkdownRenderChild {
         c.save();c.translate(dx,dy);this.stroke(line);c.restore()
       }else this.stroke(line)
     }
-    if(this.editing&&this.prefs.mode==='connect'){
+    if(this.editing&&!mirror?.lines&&this.prefs.mode==='connect'){
       c.save()
       c.fillStyle='#3170df'
       for(const line of this.board.lines)for(const pt of ports(line)){
@@ -811,7 +1020,6 @@ class Panel extends MarkdownRenderChild {
     })
     for(const [mode,btn] of this.tools)mark(btn,p.mode===mode)
     mark(this.touch,p.finger)
-    this.grow.disabled=!!receiving||!b.ready||this.height>=2560
     this.palette.hidden=['select','lasso'].includes(p.mode)
     this.actions.hidden=!this.palette.hidden
     const n=this.selection().length
@@ -819,13 +1027,15 @@ class Panel extends MarkdownRenderChild {
     this.copy.disabled=this.remove.disabled=!!receiving||!n
     this.paperBtn.textContent=papers[this.paper]
     this.canvas.dataset.paper=this.paper
-    this.canvas.style.touchAction=!this.editing||p.mode==='pan'?'auto':'none'
-    this.canvas.style.cursor=!this.editing?'default':p.mode==='pan'?'grab':'crosshair'
+    this.canvas.style.touchAction=this.editing?'none':'auto'
+    this.canvas.style.cursor=!this.editing?'default':p.mode==='pan'?'grab':p.mode==='text'?'text':'crosshair'
   }
   onunload() {
+    this.textDialog?.close()
+    this.clearGesture()
     this.pairDialog?.close()
     this.collapse()
-    this.finish()
+    if(this.active?.mode==='text')this.abort();else this.finish()
     cancelAnimationFrame(this.frame)
     this.board.views.delete(this)
     if(!this.board.views.size)this.board.mirror?.stop()
@@ -840,8 +1050,9 @@ function parseFrame(data){
   const {height,lines}=JSON.parse(data)
   if(![640,1280,1920,2560].includes(height)||!Array.isArray(lines)||lines.length>25000)throw Error(t('画板数据无效'))
   for(const l of lines){
+    if(l.text!==undefined&&(!cleanText(l.text)||![18,24,32,40,56,72].includes(l.size)||l.points?.length!==2))throw Error(t('画板数据无效'))
     if(typeof l.color!=='string'||!/^#[a-f0-9]{6}$/.test(l.color)||!Number.isInteger(l.width)||l.width<1||l.width>64||
-      !Array.isArray(l.points)||!l.points.length||l.points.some(p=>!Array.isArray(p)||p.length!==2||!Number.isInteger(p[0])||!Number.isInteger(p[1])||p[0]<0||p[0]>1200||p[1]<0||p[1]>height)||
+      !Array.isArray(l.points)||!l.points.length||!l.points.every(validPoint)||
       (l.widths!==undefined&&(!Array.isArray(l.widths)||l.widths.length!==l.points.length||l.widths.some(w=>!Number.isInteger(w)||w<1||w>32))))throw Error(t('笔迹无效'))
   }
   return Object.assign(lines,{height})
@@ -896,7 +1107,7 @@ class Mirror {
         const b=this.board
         const lines=b.lines.slice()
         for(const v of b.views)if(v.active?.line.points.length)lines.push(v.active.line)
-        const frame=JSON.stringify({height:b.lines.height||640,lines})
+        const frame=JSON.stringify({height:b.lines.height||640,lines}).replace(/[\u0080-\uffff]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))
         if(frame.length>wireLimit)return this.stop(t('画板超出实时预览容量，仍可使用文件同步'))
         for(let i=0;i<frame.length;i+=12000)this.channel.send(frame.slice(i,i+12000))
         this.channel.send('!')
@@ -1042,6 +1253,11 @@ async function diagnose(plugin){
     check(!panel.bar.hidden&&panel.launcher.hidden,t('展开菜单'))
     panel.shapeTab.click()
     check(!panel.shapeGroup.hidden&&panel.inkGroup.hidden,t('图形分组'))
+    panel.tools.get('rect').click()
+    panel.tools.get('erase').click()
+    check(panel.prefs.mode==='erase'&&panel.tools.get('erase').offsetWidth>0,t('整笔擦除'))
+    panel.tools.get('erase').click()
+    check(panel.prefs.mode==='rect',t('矩形'))
     panel.inkTab.click()
     draw('pen',[[100,100,.2],[300,110,.5],[500,100,.9]])
     const [l]=decode(encode(board.lines))
@@ -1056,12 +1272,18 @@ async function diagnose(plugin){
     let result=t('收起、编辑、完成、压感、平滑、局部擦除')
     draw('lasso',[[50,30],[550,30],[550,190],[50,190],[50,30]])
     check(panel.selection().length===1,t('套索'))
-    panel.grow.click()
-    check(decode(encode(board.lines)).height===1280,t('加长'))
+    panel.zoomTo(1,{x:0,y:0},{x:1350,y:0})
+    draw('text',[[200,300]])
+    panel.textDialog.querySelector('textarea').value='图 A & B'
+    panel.textDialog.querySelector('.mod-cta').click()
+    const label=decode(encode(board.lines)).at(-1)
+    check(label.text==='图 A & B'&&label.points[0][0]<0,t('文字与自由画布'))
+    panel.history(false)
+    panel.fitBtn.click()
     panel.zoomBtn.click()
-    check(panel.zoom===2&&panel.canvas.clientWidth>panel.viewport.clientWidth,t('缩放'))
-    panel.zoomTo(1,{x:0,y:0},{x:0,y:0})
-    result+=t('、套索、加长、缩放')
+    check(panel.zoom===2&&panel.canvas.width===2400,t('缩放'))
+    panel.fitBtn.click()
+    result+=' · '+t('文字与自由画布')
     draw('auto',[[100,300],[225,304],[300,302],[301,400],[100,399],[102,302]])
     const node=board.lines.at(-1)
     check(ports(node).length===4,t('手绘矩形'))
@@ -1182,7 +1404,11 @@ module.exports=class Sketchleaf extends Plugin {
     this.registerEvent(vault.on('rename',(file,old)=>{this.boards.get(old)?.sync();refresh(file)}))
     this.registerDomEvent(document,'visibilitychange',()=>{
       for(const board of this.boards.values()){
-        if(document.hidden) for(const view of board.views)view.finish()
+        if(document.hidden) for(const view of board.views){
+          view.clearGesture()
+          if(view.active?.mode==='pen'||view.active?.mode==='marker')view.finish()
+          else view.abort()
+        }
         else board.sync()
       }
     })

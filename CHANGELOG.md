@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.9.0 — Tablet editing preview
+
+- Both tool tabs now include erasers and editable multiline labels. Tap the eraser again to resume the last drawing tool.
+- Pan and zoom in all directions. The SVG grows to include new strokes, with no fixed page count.
+- Prevent overlapping toolbar presses and discard interrupted gestures. Fix fast eraser passes and preserve negative coordinates during selection and live preview.
+- Upgrade both devices first. New text and expanded SVG bounds require 0.9.0.
+
 ## 0.8.0 — Sketchleaf preview
 
 - New plugin ID, drawing folder and Markdown block name. Reads the private prototype format without rewriting notes.

@@ -15,11 +15,18 @@ Draw in the space between two paragraphs of an Obsidian note. Sketchleaf saves e
 
 For example, sketch a tree with the ellipse tool, draw connectors between blue anchor points, then move a node with the lasso. The attached arrow follows the node. Select whole strokes to move, duplicate or delete them. Use the scissors to erase only part of a stroke. Undo and redo history belongs to the open board session.
 
+## Tablet controls in 0.9.0
+
+- Both tabs share the eraser, scissors and text tool. Tap the active eraser again to resume the previous pen or shape. The stroke eraser removes a whole label. Scissors only cut ink.
+- Choose **T**, tap the board, enter one or more lines, pick a color and font size, then save. Tap the label to edit it, or drag it with T selected. The limit is 2,000 UTF-16 code units per label.
+- Pan with two fingers, pinch to zoom, or select the hand tool and drag. Draw beyond any edge. **Fit all** and **Done** show the board overview. The display uses a fixed-size canvas. World coordinates are limited to ±10 million units per axis.
+- Back up your vault and update all devices before using these features. Version 0.8.0 cannot open drawings with text or extended bounds. Opening existing files does not rewrite them.
+
 ## Install the preview
 
-[Download Sketchleaf 0.8.0 for testing](https://github.com/lfu-frank/sketchleaf/releases/download/0.8.0/sketchleaf-0.8.0.zip) · [Report an issue](https://github.com/lfu-frank/sketchleaf/issues)
+[Browse published builds](https://github.com/lfu-frank/sketchleaf/releases) · [Report an issue](https://github.com/lfu-frank/sketchleaf/issues)
 
-This is the first public preview. Back up your vault before testing. Copy the folder from the release ZIP into your vault's plugin directory, normally `.obsidian/plugins/sketchleaf/`. The folder should directly contain `main.js`, `manifest.json` and `styles.css`. Reload the installed plugin list and enable **Sketchleaf** under **Settings → Community plugins** on each device.
+This project is in preview. Back up your vault before testing. Copy the folder from the release ZIP into your vault's plugin directory, normally `.obsidian/plugins/sketchleaf/`. The folder should directly contain `main.js`, `manifest.json` and `styles.css`. Reload the installed plugin list and enable **Sketchleaf** under **Settings → Community plugins** on each device.
 
 ## Settings
 
@@ -43,7 +50,7 @@ New notes use a fenced `sketchleaf` block containing a 24-character board ID. Th
 
 - Keep the SVG folder in sync with your notes. The ID is not an ordinary attachment link. Exclude the folder from orphan-file cleaners. Removing a block leaves its SVG intact.
 - Open the SVG in an image viewer without the plugin. Export a copy for editing in other apps. Sketchleaf rejects unexpected file changes to avoid overwriting them. Paper guides are local display preferences.
-- Boards can grow to four times their original height. Extension cannot be undone. Avoid editing the same board on two devices at once.
+- Avoid editing the same board on two devices at once.
 - The private prototype used `inline-ink` blocks and the `Inline Ink/` folder. See [migration notes](docs/migration.md) before updating.
 
 ## Optional live preview and privacy
