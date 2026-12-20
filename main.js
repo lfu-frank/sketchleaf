@@ -1,5 +1,6 @@
 const {Plugin, PluginSettingTab, Setting, getLanguage, MarkdownRenderChild, Notice, TFile, setIcon} = require('obsidian')
-const chinese=(getLanguage?.()||document.documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
+const currentDoc=()=>window.activeDocument||window.document
+const chinese=(getLanguage?.()||currentDoc().documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
 const english={
   '文本框':'Text box','输入文字':'Type here','字号':'Font size','文字颜色':'Text color','保存文字':'Save text','删除文字':'Delete text',
   '画板已变化，请重新打开文本框':'Board changed. Reopen the text box.',
@@ -110,20 +111,34 @@ const english={
 const t=key=>chinese?key:english[key]??key
 const folder = 'Sketchleaf'
 const colors = ['#233048','#2563eb','#dc4545','#05856c']
+const darkFills = {'#e2e8f0':'#2c3648','#dbeafe':'#1e3a5f','#fee2e2':'#4c1d24','#d1fae5':'#133b2e','#fef3c7':'#453212','#ede9fe':'#322252'}
 const uid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), n => n.toString(16).padStart(2,'0')).join('')
 const pathOf = (id,legacy=false) => (legacy?'Inline Ink':folder) + '/' + id + '.svg'
 const header = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" fill="none" stroke-linecap="round" stroke-linejoin="round">\n<rect width="1200" height="640" fill="white"/>\n'
 const dashPatterns=[[],[18,12],[1,12]]
+function isRectShape(l){
+  const p=l?.points
+  return !!(l&&!l.text&&!l.widths&&!l.marker&&p?.length===5&&p[0][0]===p[4][0]&&p[0][1]===p[4][1]&&
+    p[0][1]===p[1][1]&&p[1][0]===p[2][0]&&p[2][1]===p[3][1]&&p[3][0]===p[0][0])
+}
 function svgLine(l){
-  const base='<polyline id="s'+l.id+'"'+(l.link?' data-link="'+l.link+'"':'')+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.marker?' stroke-opacity="0.42"':'')+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+' points="'+l.points.join(' ')+'"/>\n'
+  const fillAttr=l.fill?' fill="'+l.fill+'" fill-opacity="0.85"':''
+  if(l.rx&&isRectShape(l)){
+    const b=bounds([l]),w=round1(b.right-b.left),h=round1(b.bottom-b.top)
+    if(w>0&&h>0)return '<rect id="s'+l.id+'" x="'+b.left+'" y="'+b.top+'" width="'+w+'" height="'+h+'" rx="'+l.rx+'"'+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+'/>\n'
+  }
+  const base='<polyline id="s'+l.id+'"'+(l.link?' data-link="'+l.link+'"':'')+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.marker?' stroke-opacity="0.42"':'')+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+' points="'+l.points.join(' ')+'"/>\n'
   if(!l.widths)return base
   return '<g visibility="hidden" data-widths="'+l.widths.join(',')+'">'+base+'</g>\n'+
     l.points.slice(1).map((pt,i)=>'<path stroke="'+l.color+'" stroke-width="'+l.widths[i+1]+'" d="M'+l.points[i]+' L'+pt+'"/>\n').join('')
 }
 // Keep a fixed-size display surface. Only content bounds affect the SVG extent.
 const LIMIT=10000000
-const validPoint=p=>Array.isArray(p)&&p.length===2&&p.every(n=>Number.isInteger(n)&&Math.abs(n)<=LIMIT)
-const cleanText=s=>typeof s==='string'&&s.length>0&&s.length<=2000&&!/[\u0000-\u0008\u000b-\u001f\ufffe\uffff]/u.test(s)
+const round1=n=>Math.round(n*10)/10
+const midPoint=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2]
+const validCoord=n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=LIMIT&&Math.abs(n*10-Math.round(n*10))<1e-6
+const validPoint=p=>Array.isArray(p)&&p.length===2&&p.every(validCoord)
+const cleanText=s=>typeof s==='string'&&s.length>0&&s.length<=2000&&![...s].some(c=>{const n=c.charCodeAt(0);return n<9||n>10&&n<32||n>=65534})
 function esc(s){return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
 function svgText(l){
   const [[x,y],[u,v]]=l.points
@@ -132,10 +147,10 @@ function svgText(l){
 }
 function extent(lines){
   const {left,top,right,bottom}=bounds(lines)
-  const x=left<0?left-32:0,y=top<0?top-32:0
-  const width=(right>1200?right+32:1200)-x
+  const x=left<0?Math.floor(left-32):0,y=top<0?Math.floor(top-32):0
+  const width=(right>1200?Math.ceil(right+32):1200)-x
   const h=lines.height||640
-  return {x,y,width,height:(bottom>h?bottom+32:h)-y}
+  return {x,y,width,height:(bottom>h?Math.ceil(bottom+32):h)-y}
 }
 function encode(lines){
   const {x,y,width,height}=extent(lines)
@@ -146,7 +161,7 @@ function encode(lines){
 }
 function smooth(line){
   const points=line.points
-  line.points=points.map((p,i)=>i===0||i===points.length-1?p:p.map((v,k)=>Math.round((points[i-1][k]+v*4+points[i+1][k])/6)))
+  line.points=points.map((p,i)=>i===0||i===points.length-1?p:p.map((v,k)=>round1((points[i-1][k]+v*4+points[i+1][k])/6)))
 }
 // Subdivide sparse segments, including straight lines, before cutting the stroke.
 function cut(line,path,radius,box=bounds([{points:path}])){
@@ -159,7 +174,7 @@ function cut(line,path,radius,box=bounds([{points:path}])){
       hit=true;part=null;return
     }
     if(!part){
-      part={...line,link:undefined,id:uid(),points:[],widths:line.widths?[]:undefined}
+      part={...line,link:undefined,fill:undefined,rx:undefined,id:uid(),points:[],widths:line.widths?[]:undefined}
       parts.push(part)
     }
     part.points.push(p)
@@ -192,15 +207,23 @@ function decode(data) {
     lines.push({id,text,color,size:Number(size),width:1,points:[[x,y],[u,v]]})
     order.set(id,m.index)
   }
-  for (const match of data.matchAll(/(?:<g visibility="hidden" data-widths="([0-9,]+)">)?<polyline id="s([a-f0-9]{24})"(?: data-link="((?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3]))")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"( stroke-opacity="0\.42")?(?: stroke-dasharray="(18,12|1,12)")? points="([-0-9., ]+)"\/>/g)) {
-    const [,pressure,id,link,color,width,opacity,pattern,points]=match
+  for(const match of data.matchAll(/<rect id="s([a-f0-9]{24})" x="(-?\d+(?:\.\d)?)" y="(-?\d+(?:\.\d)?)" width="(\d+(?:\.\d)?)" height="(\d+(?:\.\d)?)" rx="(12|24)"(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"(?: stroke-dasharray="(18,12|1,12)")?\/>/g)){
+    const [,id,rxX,rxY,rw,rh,rx,fill,color,width,pattern]=match
+    const x=Number(rxX),y=Number(rxY),w=Number(rw),h=Number(rh)
+    const pairs=geometry('rect',[x,y],[round1(x+w),round1(y+h)])
+    if(!pairs.every(validPoint))throw Error(t('坐标超出画板'))
+    order.set(id,match.index)
+    lines.push({id,fill:fill||undefined,rx:Number(rx),dash:pattern?(pattern==="18,12"?1:2):undefined,color,width:Number(width),marker:false,points:pairs})
+  }
+  for (const match of data.matchAll(/(?:<g visibility="hidden" data-widths="([0-9,]+)">)?<polyline id="s([a-f0-9]{24})"(?: data-link="((?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3]))")?(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"( stroke-opacity="0\.42")?(?: stroke-dasharray="(18,12|1,12)")? points="([-0-9., ]+)"\/>/g)) {
+    const [,pressure,id,link,fill,color,width,opacity,pattern,points]=match
     order.set(id,match.index)
     const pairs = points.split(' ').map(p => p.split(',').map(Number))
     if (pairs.some(p=>p.length!==2 || !p.every(Number.isFinite))) throw Error(t('坐标异常'))
     const widths=pressure?.split(',').map(Number)
     if(widths&&(widths.length!==pairs.length||widths.some(w=>!Number.isInteger(w)||w<1||w>32)))throw Error(t('压感异常'))
     if(!pairs.every(validPoint))throw Error(t('坐标超出画板'))
-    lines.push({id,link,dash:pattern?(pattern==="18,12"?1:2):undefined,widths,color,width:Number(width),marker:!!opacity,points:pairs})
+    lines.push({id,link,fill:fill||undefined,dash:pattern?(pattern==="18,12"?1:2):undefined,widths,color,width:Number(width),marker:!!opacity,points:pairs})
   }
   lines.sort((a,b)=>order.get(a.id)-order.get(b.id))
   if (encode(lines)!==data) throw Error(t('文件格式已改变，停止写入'))
@@ -233,9 +256,68 @@ class Board {
     this.status=t('正在读取')
     this.ready=false
   }
-  get lines(){return this.shared??this.disk}
+  get committedLines(){return this.shared??this.disk}
+  get lines(){
+    if(!this.localDraft)return this.committedLines
+    if(this.draftBase!==this.committedLines){
+      this.draftBase=this.committedLines
+      this.draftLines=apply(this.draftBase,this.localDraft)
+    }
+    return this.draftLines
+  }
+  get draftKey(){return 'sketchleaf:local-draft:v1:'+this.path}
+  restoreDraft(){
+    if(this.diagnostic||this.draftLoaded)return
+    const raw=this.plugin.app.loadLocalStorage?.(this.draftKey)
+    if(raw)this.localDraft=validateEdit(JSON.parse(raw))
+    this.draftLoaded=true
+  }
+  storeDraft(){
+    try{
+      this.plugin.app.saveLocalStorage(this.draftKey,this.localDraft?JSON.stringify(this.localDraft):null)
+      this.draftError=false
+    }catch{
+      if(!this.draftError)new Notice(tr('草稿暂存失败，请在退出前点完成','Draft storage unavailable. Tap Done before leaving.'))
+      this.draftError=true
+    }
+  }
+  edit(delta,history=true,ink=false){
+    if(this.diagnostic||!(this.localDraft||this.mirror||this.shared||this.plugin.options?.live&&this.plugin.device&&!this.plugin.offline))
+      return this.change(delta,history,ink)
+    if(history)this.record(delta)
+    const draft=this.localDraft??={op:uid(),remove:[],add:[]}
+    const removed=new Set(draft.remove.map(l=>l.id))
+    for(const l of delta.remove)removed.add(l.id)
+    draft.remove=Array.from(removed,id=>({id}))
+    draft.add=apply(draft.add,delta)
+    this.draftBase=null
+    this.storeDraft()
+    this.refreshViews()
+  }
+  submit(){
+    const draft=this.localDraft
+    if(!draft)return true
+    if(this.waiting&&!this.canQueueInk){
+      new Notice(tr('草稿已保留，请连接后再点完成','Draft retained. Reconnect and tap Done.'))
+      return false
+    }
+    this.localDraft=this.draftBase=this.draftLines=null
+    this.change(draft,false,false,true)
+    this.storeDraft()
+    return true
+  }
+  record(delta){
+    this.undo.push(delta)
+    if(this.undo.length>80)this.undo.shift()
+    this.redo=[]
+  }
   set lines(value){this.disk=value}
   get waiting(){return this.mirror?!this.mirror.sender&&!this.mirror.lines:!!this.shared}
+  get canQueueInk(){
+    const device=this.plugin.device
+    return !!(this.ready&&this.shared&&device?.queueId&&!device.sender&&this.plugin.options.live&&
+      !this.plugin.offline&&this.queueKey==='sketchleaf:pending:'+device.queueId+':'+this.path)
+  }
   // A client never races the host to write the same SVG. Keep unacknowledged
   // operations local, scoped to the paired room and board, across reloads.
   join(session){
@@ -291,27 +373,48 @@ class Board {
     }
   }
   leave(){
-    if(this.shared&&!this.error&&!this.outbox.length&&encode(this.disk)===encode(this.shared))this.shared=null
+    if(this.shared&&!this.error&&!this.outbox.length&&!this.writing&&encode(this.disk)===encode(this.shared))this.shared=null
   }
   get mirror(){
     const session=this.plugin.session
     return session?.streams?.get(this.path)
   }
-  render() { this.mirror?.publish(); for(const view of this.views)view.draw(true) }
-  change(delta,history=true,batchInk=false) {
-    if(this.waiting)return
+  render() { this.mirror?.publish(); this.refreshViews() }
+  refreshViews(){
+    for(const view of this.views)view.draw(true)
+  }
+  get inking(){
+    for(const v of this.views)if(v.inkPause||v.active?.pen&&v.active.startedAsInk)return true
+    return false
+  }
+  get writing(){
+    for(const v of this.views)if(v.active?.pen&&v.active.startedAsInk)return true
+    return false
+  }
+  // Keep the live channel moving. Only the expensive file write waits for
+  // a pause between words. Bound the delay for uninterrupted handwriting.
+  scheduleInk(){
+    const now=Date.now()
+    this.inkDeadline??=now+3000
+    window.clearTimeout(this.inkTimer)
+    const flush=()=>{
+      if(this.writing&&Date.now()<this.inkDeadline){
+        this.inkTimer=window.setTimeout(flush,80)
+      }else this.sync()
+    }
+    this.inkTimer=window.setTimeout(flush,Math.min(600,Math.max(0,this.inkDeadline-now)))
+  }
+  change(delta,history=true,batchInk=false,submitted=false) {
+    const queue=this.waiting&&this.canQueueInk&&(submitted||batchInk&&!delta.remove.length)
+    if(this.waiting&&!queue)return
     const peer=this.mirror
     if(peer&&!peer.sender&&!this.shared)this.join(peer)
-    if(history) {
-      this.undo.push(delta)
-      if(this.undo.length>80) this.undo.shift()
-      this.redo=[]
-    }
-    if(peer&&!peer.sender){
+    if(history)this.record(delta)
+    if(queue||peer&&!peer.sender){
       this.outbox.push({remove:delta.remove.map(({id})=>({id})),add:delta.add,op:uid()})
       this.persist()
       this.shared=apply(this.shared,delta)
-      peer.sendNext(this)
+      if(peer?.lines)peer.sendNext(this)
       this.render()
       return
     }
@@ -321,15 +424,25 @@ class Board {
       for(const l of delta.remove)peer.touched.set(l.id,null)
       for(const l of delta.add)peer.touched.set(l.id,l)
     }
-    this.lines=apply(this.lines,delta)
+    this.lines=apply(this.committedLines,delta)
     this.pending.push(delta)
     this.journal()
     this.status=t('保存中')
     this.render()
     // Journal each stroke immediately. Share one SVG write across rapid pen
     // lifts, without postponing the first stroke indefinitely.
-    if(batchInk&&this.recoveryLoaded&&!this.journalError&&!this.error&&!this.busy){
-      this.inkTimer??=setTimeout(()=>this.sync(),240)
+    if(batchInk&&this.recoveryLoaded&&!this.journalError&&!this.error){
+      if(peer)this.scheduleInk()
+      else if(!this.busy){
+        this.inkDeadline??=Date.now()+1500
+        if(!this.inkTimer){
+          const flush=()=>{
+            if(this.writing&&Date.now()<this.inkDeadline)this.inkTimer=window.setTimeout(flush,80)
+            else this.sync()
+          }
+          this.inkTimer=window.setTimeout(flush,240)
+        }
+      }else this.sync()
     }else this.sync()
   }
   mergeTouched(lines){
@@ -341,13 +454,15 @@ class Board {
     return remove.length||add.length?apply(lines,{remove,add}):lines
   }
   async sync() {
-    clearTimeout(this.inkTimer)
+    window.clearTimeout(this.inkTimer)
     this.inkTimer=null
+    this.inkDeadline=null
     if(this.busy) { this.again=true; return }
     this.busy=true
     do {
       this.again=false
       try {
+        this.restoreDraft()
         this.restorePending()
         const batch=this.pending.slice()
         const file=this.vault.getAbstractFileByPath(this.path)
@@ -394,12 +509,12 @@ class Board {
         console.warn('Sketchleaf',e)
       }
       this.render()
-    } while(this.again || (!this.error && this.pending.length))
+    } while(!this.inkTimer&&(this.again || (!this.error && this.pending.length)))
     this.busy=false
     this.release()
   }
   release() {
-    if(this.views.size||this.busy||this.pending.length||this.outbox.length)return
+    if(this.views.size||this.busy||this.pending.length||this.outbox.length||this.draftError)return
     if(this.mirror?.sender||this.mirror?.remoteOpen)return
     if(this.mirror)this.plugin.session.unwatch(this)
     if(this.plugin.boards.get(this.path)===this)this.plugin.boards.delete(this.path)
@@ -493,20 +608,42 @@ function offset(lines,dx,dy,height=640){
 const pens=[t('墨黑'),t('蓝色'),t('红色'),t('绿色')]
 const markers=['#ffd426','#51cefc','#ff7aaf','#58de93']
 const papers=[t('点阵'),t('方格'),t('横线'),t('白纸')]
+function recognizeArrow(points,height){
+  if(points.length<5)return null
+  const start=points[0]
+  let tipIdx=0,maxDist=0
+  for(let i=1;i<points.length;i++){
+    const d=Math.hypot(points[i][0]-start[0],points[i][1]-start[1])
+    if(d>maxDist){maxDist=d;tipIdx=i}
+  }
+  if(maxDist<50||tipIdx<2||tipIdx>=points.length-1)return null
+  const tip=points[tipIdx],end=points.at(-1)
+  const flick=Math.hypot(end[0]-tip[0],end[1]-tip[1])
+  if(flick<12||flick<maxDist*.1||flick>maxDist*.48)return null
+  const shaft=points.slice(0,tipIdx+1)
+  if(shaft.some(p=>!near(p,{points:[start,tip],width:0},Math.max(11,maxDist*.11))))return null
+  const vx=tip[0]-start[0],vy=tip[1]-start[1]
+  const fx=end[0]-tip[0],fy=end[1]-tip[1]
+  const cos=(vx*fx+vy*fy)/(maxDist*flick)
+  if(cos>-0.35||cos<-0.985)return null
+  return geometry('arrow',start.map(Math.round),tip.map(Math.round),height)
+}
 function recognize(points,height){
   const {left,top,right,bottom}=bounds([{points}])
   const w=right-left,h=bottom-top
   const start=points[0],end=points.at(-1)
-  if(Math.min(w,h)>=24&&points.length>=5&&Math.hypot(start[0]-end[0],start[1]-end[1])<Math.min(w,h)*.38){
+  if(Math.min(w,h)>=24&&points.length>=5&&Math.hypot(start[0]-end[0],start[1]-end[1])<Math.min(w,h)*.42){
     const norm=points.map(([x,y])=>[2*(x-left)/w-1,2*(y-top)/h-1])
-    const corners=norm.filter(([x,y])=>Math.min(Math.abs(x),Math.abs(y))>.79)
+    const corners=norm.filter(([x,y])=>Math.min(Math.abs(x),Math.abs(y))>.77)
     const hits=new Set(corners.map(([x,y])=>Math.sign(x)+','+Math.sign(y)))
-    const mode=hits.size>=3?'rect':norm.every(p=>Math.abs(Math.hypot(...p)-1)<.3)?'oval':null
-    if(mode)return geometry(mode,[left,top],[right,bottom],height)
+    const mode=hits.size>=3?'rect':norm.every(p=>Math.abs(Math.hypot(...p)-1)<.34)?'oval':null
+    if(mode)return geometry(mode,[Math.round(left),Math.round(top)],[Math.round(right),Math.round(bottom)],height)
   }
+  const arrow=recognizeArrow(points,height)
+  if(arrow)return arrow
   if(Math.hypot(start[0]-end[0],start[1]-end[1])>25&&points.every(p=>near(p,{points:[start,end],width:0},Math.max(10,Math.max(w,h)*.1)))){
-    const [x,y]=start,[u,v]=end
-    return [start,[w<h*.12?x:u,h<w*.12?y:v]]
+    const [x,y]=start.map(Math.round),[u,v]=end.map(Math.round)
+    return [[x,y],[w<h*.12?x:u,h<w*.12?y:v]]
   }
   return points
 }
@@ -607,7 +744,7 @@ function polygonContains(path,[x,y]){
   return inPoly
 }
 // The SVG page includes empty space for compatibility. Fit only the visible marks.
-function contentView(lines){
+function contentView(lines,viewW=1200,viewH=640){
   if(!lines.length)return {x:0,y:0,zoom:1}
   let left=Infinity,top=Infinity,right=-Infinity,bottom=-Infinity
   for(const line of lines){
@@ -616,12 +753,13 @@ function contentView(lines){
     left=Math.min(left,box.left-pad);right=Math.max(right,box.right+pad)
     top=Math.min(top,box.top-pad);bottom=Math.max(bottom,box.bottom+pad)
   }
-  const zoom=Math.min(6,1104/(right-left),544/(bottom-top))
-  return {zoom,x:(left+right)/2-600/zoom,y:(top+bottom)/2-320/zoom}
+  const padX=Math.min(96,viewW*.2),padY=Math.min(96,viewH*.2)
+  const zoom=Math.min(6,(viewW-padX)/(right-left),(viewH-padY)/(bottom-top))
+  return {zoom,x:(left+right)/2-viewW/2/zoom,y:(top+bottom)/2-viewH/2/zoom}
 }
 
 // Draw the pattern in viewport coordinates so its weight survives zoom and paper changes.
-function paintPaper(c,paper,x,y,zoom){
+function paintPaper(c,paper,x,y,zoom,viewW=1200,viewH=640,dark=false){
   if(paper===3)return
   const grid=(paper===0?32:40)*zoom
   const step=grid*Math.ceil(16/grid)
@@ -629,23 +767,45 @@ function paintPaper(c,paper,x,y,zoom){
   const start=origin(x)
   c.save()
   c.beginPath()
-  for(let j=origin(y);j<640;j+=step){
+  for(let j=origin(y);j<viewH;j+=step){
     if(paper===0){
-      for(let i=start;i<1200;i+=step){
+      for(let i=start;i<viewW;i+=step){
         c.moveTo(i+1.6,j);c.arc(i,j,1.6,0,2*Math.PI)
       }
-    }else{c.moveTo(0,j);c.lineTo(1200,j)}
+    }else{c.moveTo(0,j);c.lineTo(viewW,j)}
   }
-  if(paper===1)for(let i=start;i<1200;i+=step){c.moveTo(i,0);c.lineTo(i,640)}
-  if(paper===0){c.fillStyle='#b9cadc';c.fill()}
-  else{c.lineWidth=1.25;c.strokeStyle='#d1ddec';c.stroke()}
+  if(paper===1)for(let i=start;i<viewW;i+=step){c.moveTo(i,0);c.lineTo(i,viewH)}
+  if(paper===0){c.fillStyle=dark?'#435169':'#b9cadc';c.fill()}
+  else{c.lineWidth=1.25;c.strokeStyle=dark?'#2e394b':'#d1ddec';c.stroke()}
   c.restore()
 }
 const profileKey='sketchleaf:input'
 const palmKey='sketchleaf:pen-only-ink'
+const canvasThemeKey='sketchleaf:canvas-theme'
+const dockPosKey='sketchleaf:pad-dock'
+const darkPalette={'#233048':'#e6edf7','#2563eb':'#60a5fa','#dc4545':'#f87171','#05856c':'#34d399'}
 const inkTool=mode=>mode==='pen'||mode==='marker'
 function localInput(plugin,key){
   try{return plugin.app.loadLocalStorage(key)}catch{return null}
+}
+function padDockPos(plugin){
+  const pos=localInput(plugin,dockPosKey)
+  return ['left','right','bottom'].includes(pos)?pos:'left'
+}
+function canvasThemeName(plugin){
+  const name=localInput(plugin,canvasThemeKey)
+  return ['light','dark'].includes(name)?name:'auto'
+}
+function isDarkCanvas(panel){
+  if(panel.board.diagnostic)return false
+  const mode=canvasThemeName(panel.board.plugin)
+  return mode==='dark'||(mode==='auto'&&!!panel.root?.ownerDocument?.body?.classList.contains('theme-dark'))
+}
+function displayColor(color,dark){
+  return dark&&Object.hasOwn(darkPalette,color)?darkPalette[color]:color
+}
+function displayFill(fill,dark){
+  return dark&&Object.hasOwn(darkFills,fill)?darkFills[fill]:fill
 }
 function profileName(plugin){
   const name=localInput(plugin,profileKey)
@@ -660,6 +820,7 @@ function setInput(plugin,key,value){
   catch{return new Notice(tr('本机偏好保存失败','Unable to save local preference'))}
   plugin.inputTablet=tabletMode(plugin)
   for(const board of plugin.boards.values())for(const v of board.views){
+    v.inkLayer=null
     v.releaseSpace()
     v.draw()
   }
@@ -708,15 +869,15 @@ function desktopInput(panel){
       if(key==='x')panel.transform(0,0,false,true)
       else{
         panel.hint.textContent=tr('已复制 ','Copied ')+plugin.objectClip.lines.length
-        clearTimeout(panel.copyTimer)
-        panel.copyTimer=setTimeout(()=>panel.draw(),1100)
+        win.clearTimeout(panel.copyTimer)
+        panel.copyTimer=win.setTimeout(()=>panel.draw(),1100)
       }
     }
   }
   const events=['keydown','copy','cut','paste']
   for(const name of events)win.addEventListener(name,clipboard,true)
   panel.removeKeys=()=>{
-    clearTimeout(panel.copyTimer)
+    win.clearTimeout(panel.copyTimer)
     for(const name of events)win.removeEventListener(name,clipboard,true)
     win.removeEventListener('blur',release)
   }
@@ -736,6 +897,22 @@ function desktopInput(panel){
       e.preventDefault();e.stopPropagation()
       panel.selected.clear();panel.draw()
       return
+    }
+    if(!mod&&key==='enter'&&e.target===canvas&&panel.selected.size&&!panel.board.waiting){
+      const items=panel.selection()
+      const hosts=items.filter(l=>ports(l).length===4)
+      const texts=items.filter(l=>l.text)
+      if(hosts.length===1&&(items.length===1||(items.length===2&&texts.length===1))){
+        e.preventDefault();e.stopPropagation()
+        const b=bounds([hosts[0]])
+        panel.editText([Math.round((b.left+b.right)/2),Math.round((b.top+b.bottom)/2)],hosts[0])
+        return
+      }
+      if(items.length===1&&texts.length===1){
+        e.preventDefault();e.stopPropagation()
+        panel.editText(texts[0].points[0])
+        return
+      }
     }
     if(mod){
       if(key==='g'&&panel.selection().length){
@@ -762,7 +939,15 @@ function desktopInput(panel){
       if(panel.selection().length)action=panel.remove
       else if(e.target===canvas){e.preventDefault();e.stopPropagation()}
     }else if(key==='f')action=panel.fitBtn
-    else if(key==='?')action=panel.helpBtn
+    else if((key===']'||key==='}')&&panel.selection().length&&!panel.board.waiting){
+      e.preventDefault();e.stopPropagation()
+      if(!e.repeat)panel.arrange(e.shiftKey||key==='}'?'front':'up')
+      return
+    }else if((key==='['||key==='{')&&panel.selection().length&&!panel.board.waiting){
+      e.preventDefault();e.stopPropagation()
+      if(!e.repeat)panel.arrange(e.shiftKey||key==='{'?'back':'down')
+      return
+    }else if(key==='?')action=panel.helpBtn
     else if(Object.hasOwn(keyTools,key)){
       const mode=keyTools[key]
       action=panel.tools.get(mode)
@@ -787,7 +972,9 @@ function showKeys(panel){
     ['V · L','框选 · 套索','Select · Lasso'],
     ['R · O · I · A','矩形 · 椭圆 · 直线 · 箭头','Rectangle · Oval · Line · Arrow'],
     ['F · Esc','适应全部 · 取消选择或完成','Fit all · Deselect or finish'],
+    ['Enter','编辑选中图形或文字标签','Edit label of selected shape/text'],
     [tr('Shift + 点击 / 拖动','Shift + click / drag'),'多选 · 约束方向或比例','Toggle selection · Constrain drag'],
+    [tr('⌘/Ctrl + 拖动','Cmd/Ctrl + drag'),'临时关闭智能吸附','Temporarily disable snapping'],
     [tr('⌥/Alt + 拖动','Alt + drag'),'拖动复制选区','Drag a duplicate'],
     ['← ↑ ↓ →','微调选区，加 Shift 移动 10 格','Nudge · Shift for 10 units'],
     ['⌘/Ctrl + A','全选画板内容','Select all on board'],
@@ -795,6 +982,7 @@ function showKeys(panel){
     ['⌘/Ctrl + C / X / V','复制、剪切、粘贴画板对象','Copy, cut, paste board objects'],
     ['C','曲线','Curve'],
     ['⌘/Ctrl + D · Delete','复制选区 · 删除选区','Duplicate · Delete selection'],
+    ['[ / ] · Shift + [ / ]','图层下移/上移 · 置底/置顶','Layer down/up · Back/front'],
     [tr('右键 / 中键 / 空格','Right / Middle / Space'), '平移画布','Pan'],
     [tr('滚轮 / 捏合','Wheel / Pinch'),'以指针为中心缩放','Zoom at pointer']
   ]){
@@ -824,12 +1012,12 @@ function installZoom(panel){
   }
   panel.fit=()=>{
     const items=panel.board.lines
-    Object.assign(panel,contentView(items))
+    Object.assign(panel,contentView(items,panel.viewW,panel.viewH))
     panel.paint()
   }
   function local(e){
     const r=canvas.getBoundingClientRect()
-    return {x:(e.clientX-r.left)*1200/r.width,y:(e.clientY-r.top)*640/r.height}
+    return {x:(e.clientX-r.left)*panel.viewW/r.width,y:(e.clientY-r.top)*panel.viewH/r.height}
   }
   function metrics(){
     const [a,b]=fingers.values()
@@ -838,93 +1026,267 @@ function installZoom(panel){
   // A toolbar press owns its entire gesture. Never turn its second contact into a click.
   const rejected=new Set()
   const stop=e=>{e.stopImmediatePropagation();if(e.cancelable)e.preventDefault()}
+  const isViewButton=btn=>panel.tablet&&btn&&(btn===panel.edit||btn===panel.expandBtn||btn===panel.done)
+  const capture=(el,id)=>{
+    try{el.setPointerCapture?.(id)}catch(err){
+      if(err.name!=='NotFoundError')throw err
+    }
+  }
+  let handledTap
+  const shieldGhostClick=(x,y,pid)=>{
+    const win=root.ownerDocument.defaultView
+    if(!win)return
+    panel.clearShield?.()
+    const until=Date.now()+500
+    const clear=panel.clearShield=()=>{
+      panel.clearShield=null
+      win.clearTimeout(timer)
+      for(const name of ['touchend','mousedown','mouseup','click'])win.removeEventListener(name,block,true)
+      win.removeEventListener('pointerdown',next,true)
+    }
+    const next=ev=>{if(ev.pointerId!==pid)clear()}
+    const block=ev=>{
+      if(Date.now()>until){clear();return}
+      if(ev.type==='click'&&!ev.detail&&!ev.isTrusted)return
+      const pt=ev.changedTouches?.[0]||ev
+      if(pt.clientX!==undefined&&Math.hypot(pt.clientX-x,pt.clientY-y)>48)return
+      ev.stopImmediatePropagation()
+      if(ev.cancelable)ev.preventDefault()
+      if(ev.type==='click')clear()
+    }
+    for(const name of ['mousedown','mouseup','click'])win.addEventListener(name,block,true)
+    win.addEventListener('touchend',block,{capture:true,passive:false})
+    win.addEventListener('pointerdown',next,true)
+    const timer=win.setTimeout(clear,500)
+  }
   root.addEventListener('pointerdown',e=>{
     const btn=e.target.closest('button')
-    const tabletPen=panel.tablet&&panel.editing&&e.target===canvas&&e.pointerType==='pen'
-    // A resting palm can land on a toolbar button before the Pencil arrives.
-    if(tabletPen&&owner?.touch){
-      rejected.add(owner.id)
+    const tabletPen=panel.tablet&&e.pointerType==='pen'
+    handledTap=null
+    // A resting palm on a toolbar button or a stale prior button press must not block a pen stroke.
+    if(owner?.id===e.pointerId||tabletPen&&owner&&(!btn||owner.touch||!owner.btn?.isConnected)){
+      if(owner&&owner.id!==e.pointerId)rejected.add(owner.id)
       owner=undefined
     }
-    const palm=panel.tablet&&panel.editing&&e.pointerType==='touch'&&Math.max(e.width,e.height)>55
-    if(palm||owner!==undefined||btn&&(panel.active||fingers.size||drag)){
+    if(isViewButton(btn)&&panel.active?.touch)panel.abort()
+    if(isViewButton(btn)&&panel.active?.pen&&panel.active.startedAsInk)panel.interruptPen()
+    const palm=panel.tablet&&panel.editing&&e.pointerType==='touch'&&Math.max(e.width||0,e.height||0)>95
+    if(isViewButton(btn)&&!panel.active&&(!drag||drag.touch||tabletPen)){
+      fingers.clear()
+      last=drag=null
+    }
+    if(palm&&!isViewButton(btn)||owner!==undefined||btn&&(panel.active||fingers.size||drag)){
       rejected.add(e.pointerId)
       stop(e)
       return
     }
     rejected.delete(e.pointerId)
     if(btn){
-      owner={id:e.pointerId,touch:e.pointerType==='touch'}
-      btn.setPointerCapture?.(owner.id)
+      owner={id:e.pointerId,touch:e.pointerType==='touch',btn,direct:isViewButton(btn)&&(tabletPen||e.pointerType==='touch')}
+      capture(btn,owner.id)
     }
   },true)
   root.addEventListener('click',e=>{
+    if(handledTap&&e.detail&&handledTap===e.target.closest('button')){stop(e);return}
     if(rejected.has(e.pointerId)||panel.active||drag||fingers.size||owner!==undefined)stop(e)
   },true)
+  const tap={max:0,start:0,moved:false,starts:new Map()}
+  const resetTap=()=>{tap.starts.clear();tap.max=0;tap.moved=true}
   function end(e){
-    if(owner?.id===e.pointerId)owner=undefined
-    if(drag?.id===e.pointerId){
-      if(drag.pick&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6){
-        const hit=panel.hit(drag.pick,12)
-        panel.selected.clear()
-        if(hit){
-          panel.prefs.mode='select'
-          panel.shapePage=panel.prefs.shapePage=false
-          panel.selected.add(hit.id)
+    if(owner?.id===e.pointerId){
+      const {btn,direct}=owner
+      owner=undefined
+      // A touch or Pencil release need not be followed by a click. Activate
+      // once on release inside the button, retaining native keyboard clicks.
+      if(direct&&e.type==='pointerup'){
+        const r=btn.getBoundingClientRect()
+        if(e.clientX>=r.left&&e.clientX<=r.right&&e.clientY>=r.top&&e.clientY<=r.bottom){
+          stop(e)
+          handledTap=btn
+          shieldGhostClick(e.clientX,e.clientY,e.pointerId)
+          btn.click()
         }
-        panel.draw()
+      }
+    }
+    if(e.type==='lostpointercapture')return
+    const wasTap=tap.starts.delete(e.pointerId)
+    if(wasTap&&e.type!=='pointerup')tap.moved=true
+    if(drag?.id===e.pointerId){
+      if(tap.max<2&&drag.pick&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6){
+        const hit=panel.hit(drag.pick,12)
+        const now=Date.now()
+        const isDbl=hit&&panel.lastTap?.id===hit.id&&now-panel.lastTap.at<380&&(hit.text||ports(hit).length===4)
+        panel.lastTap=hit?{id:hit.id,at:now}:null
+        if(isDbl){
+          panel.lastTap=null
+          panel.selected.clear()
+          panel.editText(drag.pick.map(Math.round),hit.text?null:hit)
+        }else{
+          panel.selected.clear()
+          if(hit){
+            panel.prefs.mode='select'
+            panel.shapePage=panel.prefs.shapePage=false
+            panel.selected.add(hit.id)
+          }
+          panel.draw()
+        }
       }
       drag=null
     }
     if(fingers.delete(e.pointerId))last=null
+    if(wasTap&&!tap.starts.size){
+      const count=tap.max,dt=Date.now()-tap.start
+      const ok=!tap.moved&&dt<=340&&panel.tablet&&panel.editing&&!panel.active&&!panel.board.waiting
+      tap.max=0;tap.moved=false
+      if(ok&&count===2&&panel.board.undo.length){
+        panel.history(false)
+        panel.showToast?.(tr('已撤销','Undo'))
+      }else if(ok&&count===3&&panel.board.redo.length){
+        panel.history(true)
+        panel.showToast?.(tr('已重做','Redo'))
+      }
+    }
   }
   for(const name of ['pointerup','pointercancel','lostpointercapture'])root.addEventListener(name,end,true)
-  panel.clearGesture=()=>{fingers.clear();last=drag=null;owner=undefined;rejected.clear()}
+  const win=root.ownerDocument.defaultView
+  const endWindow=e=>{
+    if(owner?.id===e.pointerId||drag?.id===e.pointerId||fingers.has(e.pointerId)||tap.starts.has(e.pointerId))end(e)
+    if(panel.active?.pid===e.pointerId&&!root.contains(e.target)){
+      if(e.type==='pointerup')panel.finish()
+      else panel.interruptPen()
+    }
+  }
+  for(const name of ['pointerup','pointercancel'])win.addEventListener(name,endWindow)
+  panel.removeZoom=()=>{
+    // The 500 ms shield must outlive Done to intercept WebKit’s trailing click.
+    for(const name of ['pointerup','pointercancel'])win.removeEventListener(name,endWindow)
+  }
+  panel.clearTouchGesture=()=>{
+    fingers.clear()
+    tFingers.clear();tLast=null
+    last=null
+    resetTap()
+    if(drag?.touch)drag=null
+    if(owner?.touch){rejected.add(owner.id);owner=undefined}
+  }
+  panel.clearGesture=()=>{fingers.clear();tFingers.clear();tLast=null;last=drag=null;owner=undefined;rejected.clear();resetTap()}
   canvas.addEventListener('pointerdown',e=>{
     if(!panel.editing)return
     const touch=e.pointerType==='touch'
     // A palm can produce two small contacts and look like an active pinch.
     // Retire those contacts before applying the gesture lock to a new pen.
     if(e.pointerType==='pen'&&(panel.tablet||!last)){
+      panel.lastPenAt=Date.now()
+      resetTap()
       if(panel.active?.touch)panel.abort()
-      if(panel.tablet&&panel.active?.pen)panel.interruptPen()
+      if(panel.tablet&&panel.active?.pen&&!panel.active.fromTouch)panel.interruptPen()
       fingers.clear()
       last=null
-      if(drag?.touch)drag=null
+      if(drag&&(drag.touch||panel.tablet&&drag.id!==e.pointerId))drag=null
     }
-    if(panel.active&&!panel.active.touch||drag&&!drag.touch||!touch&&last){stop(e);return}
+    if(panel.active&&!panel.active.touch&&!panel.active.fromTouch||drag&&!drag.touch||!touch&&last){stop(e);return}
     if(touch){
       if(panel.tablet&&inkTool(panel.prefs.mode)&&localInput(panel.board.plugin,palmKey)==='yes'){stop(e);return}
-      if(fingers.size>=2){stop(e);return}
+      if(panel.tablet&&!panel.active){
+        if(!tap.starts.size){tap.max=0;tap.start=Date.now();tap.moved=false}
+        tap.starts.set(e.pointerId,{x:e.clientX,y:e.clientY})
+        tap.max=Math.max(tap.max,tap.starts.size)
+        if(tap.starts.size>3||Math.max(e.width||0,e.height||0)>95)tap.moved=true
+      }
+      if(fingers.size>=2){
+        if(tap.starts.size===3)capture(canvas,e.pointerId)
+        stop(e)
+        return
+      }
       fingers.set(e.pointerId,local(e))
-      canvas.setPointerCapture(e.pointerId)
       if(fingers.size===2){
         panel.abort()
         drag=null
         last=metrics()
+        capture(canvas,e.pointerId)
         stop(e)
         return
       }
     }
     const mousePan=!panel.tablet&&e.pointerType==='mouse'&&(e.button===1||e.button===2||panel.space&&e.button===0)
     const fingerPan=panel.tablet&&touch&&panel.prefs.mode!=='text'
-    const canPick=fingerPan&&panel.prefs.mode!=='pan'&&panel.board.ready&&!panel.board.waiting
+    const recentPen=panel.tablet&&inkTool(panel.prefs.mode)&&(Date.now()-(panel.lastPenAt||0)<2000||Math.max(e.width||0,e.height||0)>60)
+    const canPick=fingerPan&&!recentPen&&panel.prefs.mode!=='pan'&&panel.board.ready&&!panel.board.waiting
     const at=local(e)
     const pick=canPick?panel.world(at.x,at.y):null
-    if(pick&&panel.prefs.mode==='select'&&(panel.handleAt(pick)||panel.inSelection(pick)))return
+    if(pick&&panel.prefs.mode==='select'&&(panel.handleAt(pick)||panel.resizeHandleAt(pick)||panel.inSelection(pick))){
+      capture(canvas,e.pointerId)
+      return
+    }
     if(panel.prefs.mode==='pan'||mousePan||fingerPan){
+      if(panel.tablet&&(panel.drawerMode||panel.moreOpen)){panel.drawerMode=null;panel.moreOpen=false;panel.draw()}
       if(!touch)canvas.focus({preventScroll:true})
       drag={id:e.pointerId,touch,at,pick,x:e.clientX,y:e.clientY}
-      canvas.setPointerCapture(e.pointerId)
+      capture(canvas,e.pointerId)
       stop(e)
+    }else if(touch){
+      capture(canvas,e.pointerId)
     }
   },true)
+  // Direct TouchEvent fallback for iPadOS WKWebView when pointermove is suppressed for fingers.
+  const tFingers=new Map()
+  let tLast=null
+  const touchLocal=t=>{
+    const r=canvas.getBoundingClientRect()
+    return {x:(t.clientX-r.left)*panel.viewW/r.width,y:(t.clientY-r.top)*panel.viewH/r.height,cx:t.clientX,cy:t.clientY,moved:false}
+  }
+  const tMetrics=()=>{
+    const [a,b]=tFingers.values()
+    return {dist:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),x:(a.x+b.x)/2,y:(a.y+b.y)/2}
+  }
+  const fingerAllowed=()=>panel.tablet&&panel.editing&&!panel.active&&panel.prefs.mode!=='text'&&
+    !(inkTool(panel.prefs.mode)&&localInput(panel.board.plugin,palmKey)==='yes')
+  canvas.addEventListener('touchstart',e=>{
+    if(!fingerAllowed())return
+    for(const t of e.changedTouches){
+      if(t.touchType==='stylus')continue
+      if(Math.max(t.radiusX||0,t.radiusY||0)*2>95)continue
+      if(tFingers.size<2)tFingers.set(t.identifier,touchLocal(t))
+    }
+    if(tFingers.size===2)tLast=tMetrics()
+  },{passive:true})
+  canvas.addEventListener('touchmove',e=>{
+    if(!tFingers.size)return
+    if(drag||last||panel.active){tFingers.clear();tLast=null;return}
+    if(!fingerAllowed()){tFingers.clear();tLast=null;return}
+    let updated=false
+    for(const t of e.changedTouches){
+      if(!tFingers.has(t.identifier))continue
+      const prev=tFingers.get(t.identifier),next=touchLocal(t)
+      next.moved=prev.moved||Math.hypot(next.cx-prev.cx,next.cy-prev.cy)>=5
+      if(!next.moved){next.cx=prev.cx;next.cy=prev.cy;continue}
+      tFingers.set(t.identifier,next)
+      updated=true
+      if(tFingers.size===1&&!tLast)panel.zoomTo(panel.zoom,prev,next)
+    }
+    if(updated&&tFingers.size===2&&tLast){
+      const next=tMetrics()
+      panel.zoomTo(panel.zoom*next.dist/tLast.dist,tLast,next)
+      tLast=next
+    }
+  },{passive:true})
+  const clearTouchPan=e=>{
+    for(const t of e.changedTouches)tFingers.delete(t.identifier)
+    if(tFingers.size<2)tLast=null
+  }
+  canvas.addEventListener('touchend',clearTouchPan,{passive:true})
+  canvas.addEventListener('touchcancel',clearTouchPan,{passive:true})
   canvas.addEventListener('pointermove',e=>{
+    if(e.pointerType==='touch'&&tap.starts.has(e.pointerId)){
+      const s=tap.starts.get(e.pointerId)
+      if(Math.hypot(e.clientX-s.x,e.clientY-s.y)>14)tap.moved=true
+    }
     if(panel.active&&!panel.active.touch)return
     if(e.pointerType==='touch'&&!fingers.has(e.pointerId))return
     if(fingers.has(e.pointerId))fingers.set(e.pointerId,local(e))
     if(last&&fingers.size===2){
       const next=metrics()
+      if(Math.abs(next.dist-last.dist)>4||Math.hypot(next.x-last.x,next.y-last.y)>4)tap.moved=true
       panel.zoomTo(panel.zoom*next.dist/last.dist,last,next)
       last=next
       stop(e)
@@ -961,7 +1323,7 @@ function loadPens(plugin){
     const list=JSON.parse(localInput(plugin,penKey))
     if(Array.isArray(list)&&list.length<=4&&list.every(p=>p&&['pen','marker'].includes(p.mode)&&
       [0,1,2,3].includes(p.color)&&[2,4,8].includes(p.width)))return list
-  }catch{}
+  }catch{ /* Ignore unreadable presets and use the defaults below. */ }
   return [{mode:'pen',color:0,width:4},{mode:'pen',color:1,width:2},{mode:'marker',color:0,width:4}]
 }
 function penName(p){
@@ -1017,20 +1379,21 @@ class Panel extends MarkdownRenderChild {
     const b=this.board
     b.views.add(this)
     const root=this.containerEl.createDiv({cls:'ii-board sketchleaf-board'})
+    this.win=root.ownerDocument.defaultView
     this.root=root
     root.contentEditable='false'
     const prefsDefault=b.plugin.options
     const tablet=b.plugin.inputTablet??tabletMode(b.plugin)
-    this.prefs=this.parent?.prefs||{mode:tablet?'pen':'select',ink:prefsDefault.ink,marker:0,width:prefsDefault.width}
+    this.prefs=this.parent?.prefs||{mode:'select',ink:prefsDefault.ink,marker:0,width:prefsDefault.width}
     this.selected=new Set()
     this.paperKey='sketchleaf:paper:'+b.path
     this.paper=prefsDefault.paper
     try{
       const saved=b.plugin.app.loadLocalStorage(this.paperKey)
       if(saved!=null&&[0,1,2,3].includes(Number(saved)))this.paper=Number(saved)
-    }catch{}
+    }catch{ /* Use the board default if local preferences are unavailable. */ }
     const fresh=b.plugin.fresh===b.path
-    this.editing=!!this.parent||fresh
+    this.editing=!!this.parent||(fresh&&!tablet&&!!b.diagnostic)
     if(fresh)b.plugin.fresh=null
     const bar=this.bar=root.createDiv({cls:'ii-tools'})
     const strip=this.toolStrip=bar.createDiv({cls:'ii-strip'})
@@ -1038,16 +1401,29 @@ class Panel extends MarkdownRenderChild {
     const button=(label,icon,act)=>{
       const btn=group.createEl('button',{attr:{type:'button','aria-label':label,title:label}})
       if(icon) setIcon(btn,icon)
-      btn.onclick=()=>{if(!this.active) {act(); this.draw()}}
+      btn.onclick=e=>{if(!this.active) {act(e); if(root.isConnected&&!this.dialog?.open)this.draw()}}
       return btn
     }
     this.shapePage=this.prefs.shapePage||false
     const tab=(title,icon,shape)=>{const btn=button(title,icon,()=>{
-      const page=shape&&!(this.tablet&&this.shapePage&&!this.moreOpen)
+      const p=this.prefs
+      const fullPad=this.tablet&&(!!this.parent||!!this.companion)
+      const inShape=shapes.includes(p.mode)||p.mode==='connect'||p.mode==='auto'
       this.moreOpen=false
-      this.shapePage=this.prefs.shapePage=page
       this.selected.clear()
-      this.prefs.mode=page?this.prefs.lastShape||'line':this.prefs.lastInk||'pen'
+      if(fullPad&&shape){
+        if(inShape){
+          this.drawerMode=this.drawerMode==='shapes'?null:'shapes'
+        }else{
+          this.shapePage=p.shapePage=true
+          p.mode=p.lastShape||'rect'
+          this.drawerMode='shapes'
+        }
+        return
+      }
+      const page=shape&&!(this.tablet&&this.shapePage&&!this.moreOpen)
+      this.shapePage=p.shapePage=page
+      p.mode=page?p.lastShape||'line':p.lastInk||'pen'
     })
       btn.createEl('span').textContent=title
       return btn
@@ -1056,22 +1432,53 @@ class Panel extends MarkdownRenderChild {
     this.shapeTab=tab(t('图形'),'shapes',true)
     group=this.common=strip.createDiv({cls:'ii-group ii-common'})
     this.tools=new Map()
-    const tool=(mode,label,icon)=>{
-      this.tools.set(mode,button(label,icon,()=>{
+    const tool=(mode,label,icon,shortLabel='')=>{
+      const btn=button(label,icon,()=>{
+        const p=this.prefs
+        const fullPad=this.tablet&&(!!this.parent||!!this.companion)
+        const wasMore=this.drawerMode==='more'||this.moreOpen
         this.moreOpen=false
         this.selected.clear()
-        const p=this.prefs
         if(paths.includes(mode)){
           p.route=mode==='curve'?'arc':'direct'
           p.heads=mode==='arrow'?'end':'none'
         }
+        const isShapeTool=this.shapeGroup.contains(this.tools.get(mode))
         const common=['erase','cut','pan','text'].includes(mode)
         if(!common){
-          this.shapePage=p.shapePage=this.shapeGroup.contains(this.tools.get(mode))
-          p[this.shapePage?'lastShape':'lastInk']=mode
+          this.shapePage=p.shapePage=isShapeTool
+          p[isShapeTool?'lastShape':'lastInk']=mode
+        }
+        if(fullPad){
+          if(mode==='erase'){
+            const already=p.mode==='erase'||p.mode==='cut'
+            if(already&&!wasMore){this.drawerMode=this.drawerMode==='eraser'?null:'eraser'}
+            else{p.mode=p.lastEraser||'erase';this.drawerMode=null}
+            return
+          }
+          if(mode==='pen'||mode==='marker'){
+            if(p.mode===mode&&!wasMore){this.drawerMode=this.drawerMode==='style'?null:'style'}
+            else{p.mode=mode;this.drawerMode=null}
+            return
+          }
+          if(isShapeTool){
+            p.mode=mode
+            this.drawerMode=null
+            return
+          }
+          p.mode=mode
+          this.drawerMode=null
+          return
+        }
+        if(this.tablet&&mode==='erase'){
+          if(p.mode==='erase'||p.mode==='cut')p.mode=this.shapePage?p.lastShape||'line':p.lastInk||'pen'
+          else p.mode=p.lastEraser||'erase'
+          return
         }
         p.mode=common&&p.mode===mode?(this.shapePage?p.lastShape||'line':p.lastInk||'pen'):mode
-      }))
+      })
+      if(shortLabel)btn.createEl('span',{cls:'ii-pop-lbl'}).textContent=shortLabel
+      this.tools.set(mode,btn)
     }
     tool('erase',t('整笔擦除'),'eraser')
     tool('cut',t('局部擦除'),null)
@@ -1102,40 +1509,64 @@ class Panel extends MarkdownRenderChild {
     tool('select',tr('点选或框选','Select or marquee'),'mouse-pointer-2')
     tool('lasso',t('套索选择'),'lasso')
     group=this.shapeGroup=strip.createDiv({cls:'ii-group'})
-    tool('auto',t('手绘识别'),'wand-2')
-    tool('connect',t('吸附连接箭头'),'workflow')
-    tool('line',t('直线'),'minus')
-    tool('arrow',t('箭头'),'move-up-right')
-    tool('curve',tr('曲线','Curve'),'spline')
-    tool('rect',t('矩形'),'square')
-    tool('oval',t('椭圆'),'circle')
+    tool('auto',t('手绘识别'),'wand-2',tr('识别','Auto'))
+    tool('connect',t('吸附连接箭头'),'workflow',tr('连线','Link'))
+    tool('line',t('直线'),'minus',tr('直线','Line'))
+    tool('arrow',t('箭头'),'move-up-right',tr('箭头','Arrow'))
+    tool('curve',tr('曲线','Curve'),'spline',tr('曲线','Curve'))
+    tool('rect',t('矩形'),'square',tr('矩形','Rect'))
+    tool('oval',t('椭圆'),'circle',tr('椭圆','Oval'))
     group=this.historyGroup=strip.createDiv({cls:'ii-group ii-history'})
     this.back=button(t('撤销'),'undo-2',()=>this.history(false))
     this.forward=button(t('重做'),'redo-2',()=>this.history(true))
     group=this.finishGroup=bar.createDiv({cls:'ii-group ii-end'})
 
     this.helpBtn=button(tr('电脑快捷键','Desktop shortcuts'),'circle-help',()=>showKeys(this))
-    if(!this.parent&&!this.companion)button(t('放大书写'),'maximize-2',()=>this.expand())
-    const leave=()=>{
+    this.dockPosBtn=button(tr('切换工具栏位置（左/右/底）','Switch dock position (left/right/bottom)'),'panel-left',()=>{
+      const cur=padDockPos(b.plugin)
+      const next=cur==='bottom'?'left':cur==='left'?'right':'bottom'
+      setInput(b.plugin,dockPosKey,next)
+      this.showToast(next==='left'?tr('工具栏已移至左侧（右手持笔）','Dock moved to left'):next==='right'?tr('工具栏已移至右侧（左手持笔）','Dock moved to right'):tr('工具栏已移至底部','Dock moved to bottom'))
+    })
+    this.palmBtn=button(tr('防误触锁（仅触控笔）','Palm lock (stylus only)'),'hand',()=>{
+      const on=localInput(b.plugin,palmKey)!=='yes'
+      setInput(b.plugin,palmKey,on?'yes':'no')
+      this.showToast(on?tr('防误触已开启 · 仅响应触控笔','Palm lock on · Stylus only'):tr('防误触已关闭 · 可单指拖动画布','Palm lock off · Finger pan enabled'))
+    })
+    this.zenBtn=button(tr('收起或展开笔具栏','Hide or show toolbar'),'panel-bottom-close',()=>{
+      this.zenMode=!this.zenMode
+      if(this.zenMode)this.showToast(tr('已收起工具栏','Toolbar hidden'))
+    })
+    this.zenBtn.className='ii-zen-btn'
+    if(!this.parent&&!this.companion)this.expandBtn=button(t('放大书写'),'maximize-2',()=>this.expand())
+    const leave=this.leaveEdit=()=>{
       this.moreOpen=false
+      this.drawerMode=null
+      this.zenMode=false
+      this.penHover=null
+      this.clearGesture()
+      if(!b.submit())return
+      if(b.inkTimer)b.sync()
       if(this.companion){b.plugin.companion?.close();return}
-      if(this.parent){this.parent.dialog.close();return}
+      if(this.parent){this.parent.collapse();return}
       this.editing=false
       this.selected.clear()
-      this.clearGesture()
+      this.exitFullscreen()
     }
-    this.done=button(this.parent?t('退出大画板'):t('完成编辑'),'check',leave)
+    this.done=button(this.parent&&!tablet?t('退出大画板'):t('完成编辑'),'check',leave)
     this.done.className='ii-done'
     this.done.createEl('span').textContent=t('完成')
     const row=this.row=root.createDiv({cls:'ii-tools ii-options'})
     const options=this.optionStrip=row.createDiv({cls:'ii-strip'})
     group=this.navigation=options.createDiv({cls:'ii-group'})
-    tool('pan',t('平移画布'),'hand')
+    tool('pan',t('平移画布'),'hand',tr('抓手','Pan'))
     group=this.palette=options.createDiv({cls:'ii-group ii-palette'})
     this.swatches=colors.map((color,i)=>{
       const btn=button(pens[i],null,()=>{
         const p=this.prefs
+        const isShape=shapes.includes(p.mode)||p.mode==='connect'||p.mode==='auto'
         if(p.mode==='marker')p.marker=i
+        else if(this.tablet&&isShape)p.shapeInk=i
         else {p.ink=i;if(p.mode==='cut'||p.mode==='erase'||p.mode==='pan')p.mode=this.shapePage?p.lastShape||'line':p.lastInk||'pen'}
       })
       btn.createEl('span')
@@ -1145,7 +1576,11 @@ class Panel extends MarkdownRenderChild {
     group=this.widths=options.createDiv({cls:'ii-group ii-widths'})
     this.widthButtons=[2,4,8].map((width,i)=>{
       const btn=button([tr('细笔','Thin stroke'),tr('中笔','Medium stroke'),tr('粗笔','Thick stroke')][i],null,()=>{
-        this.prefs[this.prefs.mode==='marker'?'markerWidth':'width']=width
+        const p=this.prefs
+        const isShape=shapes.includes(p.mode)||p.mode==='connect'||p.mode==='auto'
+        if(p.mode==='marker')p.markerWidth=width
+        else if(this.tablet&&isShape)p.shapeWidth=width
+        else p.width=width
       })
       const sample=btn.createEl('i')
       sample.style.height=width+'px'
@@ -1168,7 +1603,20 @@ class Panel extends MarkdownRenderChild {
     this.favorites=choice(this.palette,tr('常用笔','Favorite pens'),[],action=>this.choosePen(action))
     this.favorites.classList.add('ii-favorites')
     group=this.radii=options.createDiv({cls:'ii-group ii-radii'})
-    this.radii.createEl('small').textContent=tr('局部擦除','Partial erase')
+    this.radiiLabel=this.radii.createEl('small')
+    this.radiiLabel.textContent=tr('局部擦除','Partial erase')
+    this.eraserSwitch=this.radii.createDiv({cls:'ii-group ii-eraser-switch'})
+    const switchBtn=(mode,cn,en)=>{
+      const btn=this.eraserSwitch.createEl('button',{attr:{type:'button','aria-label':tr(cn,en)}})
+      btn.textContent=tr(cn,en)
+      btn.onclick=()=>{if(!this.active){this.prefs.lastEraser=mode;this.prefs.mode=mode;this.draw()}}
+      return btn
+    }
+    this.strokeEraserOpt=switchBtn('erase','整笔','Stroke')
+    this.partialEraserOpt=switchBtn('cut','局部','Partial')
+    this.autoResumeBtn=this.radii.createEl('button',{cls:'ii-resume-opt',attr:{type:'button','aria-label':tr('擦完自动返回','Auto-return after erase'),title:tr('擦完自动返回','Auto-return after erase')}})
+    this.autoResumeBtn.textContent=tr('擦完返回','Auto-return')
+    this.autoResumeBtn.onclick=()=>{if(!this.active)b.plugin.update({autoResume:!b.plugin.options.autoResume})}
     const stored=Number(localInput(b.plugin,eraserKey))
     b.plugin.eraserRadius??=[7,14,24].includes(stored)?stored:14
     this.radiusButtons=[7,14,24].map((radius,i)=>{
@@ -1192,6 +1640,13 @@ class Panel extends MarkdownRenderChild {
     this.dashBtn=choice(this.palette,tr('线型','Line style'),[
       ['0','━ 实线','━ Solid'],['1','┅ 虚线','┅ Dash'],['2','┈ 点线','┈ Dot']
     ],value=>this.lineOption('dash',Number(value)))
+    const fillChoices=[
+      ['','无填充','No fill'],['#e2e8f0','浅灰填充','Slate fill'],['#dbeafe','浅蓝填充','Blue fill'],
+      ['#fee2e2','浅红填充','Red fill'],['#d1fae5','浅绿填充','Green fill'],['#fef3c7','浅黄填充','Amber fill'],['#ede9fe','浅紫填充','Purple fill']
+    ]
+    const rxChoices=[['0','直角','Sharp'],['12','圆角','Rounded'],['24','胶囊','Pill']]
+    this.fillBtn=choice(this.palette,tr('填充颜色','Fill color'),fillChoices,value=>{this.prefs.fill=value||''})
+    this.rxBtn=choice(this.palette,tr('圆角','Corner radius'),rxChoices,value=>{this.prefs.rx=Number(value)||0})
     group=this.actions=options.createDiv({cls:'ii-group ii-actions'})
     this.hint=group.createEl('small')
     this.copy=button(t('复制选中笔迹'),'copy',()=>this.transform(24,24,true))
@@ -1199,6 +1654,7 @@ class Panel extends MarkdownRenderChild {
     this.arranger=choice(this.actions,tr('选区操作','Selection actions'),[
       ['','选区','Selection'],['save','保存为模板','Save template'],['ink0','改为墨黑','Black ink'],['ink1','改为蓝色','Blue ink'],
       ['ink2','改为红色','Red ink'],['ink3','改为绿色','Green ink'],['group','组合','Group'],['ungroup','取消组合','Ungroup'],
+      ['front','置于顶层','Bring to front'],['up','上移一层','Bring forward'],['down','下移一层','Send backward'],['back','置于底层','Send to back'],
       ['left','左对齐','Align left'],['cx','左右居中','Center horizontally'],['right','右对齐','Align right'],
       ['top','顶端对齐','Align top'],['cy','上下居中','Center vertically'],['bottom','底端对齐','Align bottom'],
       ['spaceX','水平等间距','Space horizontally'],['spaceY','垂直等间距','Space vertically'],
@@ -1207,24 +1663,72 @@ class Panel extends MarkdownRenderChild {
     group=this.viewGroup=options.createDiv({cls:'ii-group ii-end'})
     this.paperBtn=button(t('切换纸张'),null,()=>{
       this.paper=(this.paper+1)%papers.length
-      if(!b.diagnostic)try{b.plugin.app.saveLocalStorage(this.paperKey,String(this.paper))}catch{}
+      if(!b.diagnostic)try{b.plugin.app.saveLocalStorage?.(this.paperKey,String(this.paper))}catch{new Notice(tr('纸张偏好未保存','Paper preference was not saved'))}
       for(const v of b.views){v.paper=this.paper;if(v!==this)v.draw()}
     })
+    this.zoomOutBtn=button(tr('缩小画布','Zoom out'),'minus',()=>{
+      const center={x:this.viewW/2,y:this.viewH/2}
+      this.zoomTo(this.zoom/1.25,center,center)
+    })
     this.zoomBtn=button(t('缩放画布'),null,()=>{
-      const center={x:600,y:320}
+      const center={x:this.viewW/2,y:this.viewH/2}
       this.zoomTo(this.zoom>=3?1:Math.floor(this.zoom)+1,center,center)
     })
     this.zoomBtn.textContent='100%'
+    this.zoomInBtn=button(tr('放大画布','Zoom in'),'plus',()=>{
+      const center={x:this.viewW/2,y:this.viewH/2}
+      this.zoomTo(this.zoom*1.25,center,center)
+    })
     this.fitBtn=button(t('适应全部'),'scan',()=>this.fit())
-    this.tabletBtn=button(tr('在 iPad 书写','Write on iPad'),null,()=>b.plugin.session?.request(b))
+    this.minimapEnabled=true
+    this.minimapBtn=button(tr('迷你地图','Minimap'),'map',()=>{this.minimapEnabled=!this.minimapEnabled})
+    this.themeBtn=button(tr('切换深浅画布','Toggle dark/light canvas'),'moon',()=>{
+      const next=this.dark?'light':'dark'
+      setInput(b.plugin,canvasThemeKey,next)
+      this.showToast(next==='dark'?tr('已切换深色画布','Dark canvas'):tr('已切换浅色纸张','Light paper'))
+    })
+    this.themeBtn.createEl('span',{cls:'ii-pop-lbl'}).textContent=tr('深浅主题','Theme')
+    this.exportBtn=button(tr('导出或复制图片','Export or copy image'),'download',()=>{this.drawerMode=null;this.moreOpen=false;this.exportBoard()})
+    this.exportBtn.createEl('span',{cls:'ii-pop-lbl'}).textContent=tr('导出图片','Export')
+    this.tabletBtn=button(tr('在 iPad 书写','Write on iPad'),null,()=>{this.drawerMode=null;this.moreOpen=false;b.plugin.session?.request(b)})
     this.tabletBtn.textContent=tr('在 iPad 书写','Write on iPad')
-    this.templates=button(tr('图形模板','Diagram templates'),'layout-template',()=>this.library())
+    this.templates=button(tr('图形模板','Diagram templates'),'layout-template',()=>{this.drawerMode=null;this.moreOpen=false;this.library()})
+    this.templates.createEl('span',{cls:'ii-pop-lbl'}).textContent=tr('图形模板','Templates')
+    this.padPopover=options.createDiv({cls:'ii-pad-popover'})
+    const popHead=this.popHead=this.padPopover.createDiv({cls:'ii-pop-head'})
+    this.popTitle=popHead.createEl('span')
+    this.popClose=popHead.createEl('button',{cls:'ii-pop-close',attr:{type:'button','aria-label':tr('关闭面板','Close panel'),title:tr('关闭面板','Close panel')}})
+    setIcon(this.popClose,'x')
+    this.popClose.onclick=()=>{this.drawerMode=null;this.moreOpen=false;this.draw()}
+    this.popBody=this.padPopover.createDiv({cls:'ii-pop-body'})
     group=this.quick=options.createDiv({cls:'ii-group ii-quick'})
-    this.moreBtn=button(tr('更多工具','More tools'),'ellipsis',()=>{this.moreOpen=!this.moreOpen})
+    this.styleBtn=button(tr('颜色与粗细','Color & stroke'),null,()=>{
+      const p=this.prefs
+      this.moreOpen=false
+      const target=(p.mode==='erase'||p.mode==='cut')?'eraser':'style'
+      this.drawerMode=this.drawerMode===target?null:target
+    })
+    this.styleBtn.className='ii-style-dot'
+    this.styleBtn.createEl('span')
+    this.moreBtn=button(tr('更多工具','More tools'),'ellipsis',()=>{
+      const fullPad=this.tablet&&(!!this.parent||!!this.companion)
+      if(fullPad){
+        this.drawerMode=this.drawerMode==='more'?null:'more'
+        this.moreOpen=this.drawerMode==='more'
+      }else{
+        this.moreOpen=!this.moreOpen
+      }
+    })
     this.extra=options.createDiv({cls:'ii-group ii-extra'})
     this.shapeGroup.classList.add('ii-shape-tools')
     group=this.statusBox=root.createDiv({cls:'ii-status'})
-    this.info=button(t('重新读取或重试保存'),null,()=>b.sync())
+    this.info=button(t('重新读取或重试保存'),null,e=>{
+      if(!b.error&&!b.waiting&&b.plugin.session?.paired&&!this.editing){
+        b.plugin.showConnectionMenu?.(e)
+        return
+      }
+      b.sync()
+    })
     this.info.className='ii-info'
     const exportLabel=tr('另存恢复副本','Save recovery copy')
     this.recover=button(exportLabel,null,async()=>{
@@ -1245,10 +1749,13 @@ class Panel extends MarkdownRenderChild {
     this.followBtn.textContent=tr('在 iPad 书写','Write on iPad')
     this.followBtn.className='ii-edit'
     this.edit=button(t('编辑画板'),'pencil',()=>{
-      if(!this.tablet){
-        this.prefs.mode='select'
-        this.shapePage=this.prefs.shapePage=false
+      this.prefs.mode='select'
+      this.shapePage=this.prefs.shapePage=false
+      if(this.tablet&&!this.parent&&!b.diagnostic){
+        this.expand()
+        return
       }
+      if(!this.tablet&&!this.parent&&!this.companion&&!b.diagnostic)this.enterFullscreen()
       this.editing=true
       this.draw()
       if(!this.tablet)this.canvas.focus({preventScroll:true})
@@ -1257,16 +1764,109 @@ class Panel extends MarkdownRenderChild {
     this.edit.className='ii-edit'
     root.addEventListener('keydown',e=>{
       if(e.target.tagName!=='SELECT'&&e.key==='Escape'&&this.editing&&!this.active){
-        e.stopPropagation();e.preventDefault();leave();this.draw()
+        e.stopPropagation();e.preventDefault()
+        if(this.parent)this.parent.collapse()
+        else if(this.companion)b.plugin.companion?.close()
+        else {this.leaveEdit();if(root.isConnected)this.draw()}
       }
     })
     this.viewport=root.createDiv({cls:'ii-viewport'})
     this.viewport.after(this.row)
     this.viewport.appendChild(this.statusBox)
+    this.viewW=1200;this.viewH=640;this.scaleX=2;this.scaleY=2
     const canvas=this.viewport.createEl('canvas',{attr:{width:'2400',height:'1280','aria-label':t('手写画板')}})
     this.canvas=canvas
     canvas.tabIndex=-1
     this.ctx=canvas.getContext('2d')
+    const live=this.viewport.createEl('canvas',{cls:'ii-live',attr:{width:'2400',height:'1280','aria-hidden':'true'}})
+    this.liveCanvas=live
+    this.liveCtx=live.getContext('2d')
+    this.hud=this.viewport.createDiv({cls:'ii-hud'})
+    this.minimap=this.hud.createEl('canvas',{cls:'ii-minimap',attr:{width:'320',height:'192','aria-label':tr('迷你地图','Minimap'),hidden:''}})
+    this.minimapCtx=this.minimap.getContext('2d')
+    let mapDrag=false
+    const jumpMap=e=>{
+      const g=this.minimapGeom
+      if(!g)return
+      const r=this.minimap.getBoundingClientRect()
+      if(!r.width||!r.height)return
+      const mx=(e.clientX-r.left)*g.mw/r.width,my=(e.clientY-r.top)*g.mh/r.height
+      const wx=g.left+(mx-g.ox)/g.scale,wy=g.top+(my-g.oy)/g.scale
+      this.x=clamp(wx-this.viewW/2/this.zoom,-LIMIT,LIMIT)
+      this.y=clamp(wy-this.viewH/2/this.zoom,-LIMIT,LIMIT)
+      this.paint()
+    }
+    this.minimap.onpointerdown=e=>{
+      e.stopPropagation();if(e.cancelable)e.preventDefault()
+      mapDrag=true;try{this.minimap.setPointerCapture(e.pointerId)}catch{ /* The pointer may already have been released. */ }
+      jumpMap(e)
+    }
+    this.minimap.onpointermove=e=>{if(mapDrag){e.stopPropagation();jumpMap(e)}}
+    this.minimap.onpointerup=this.minimap.onpointercancel=e=>{
+      if(!mapDrag)return
+      mapDrag=false;e.stopPropagation()
+      try{if(this.minimap.hasPointerCapture?.(e.pointerId))this.minimap.releasePointerCapture(e.pointerId)}catch{ /* The pointer may already have been released. */ }
+    }
+    this.toastEl=this.hud.createDiv({cls:'ii-toast',attr:{'aria-live':'polite',hidden:''}})
+    this.selBar=this.hud.createDiv({cls:'ii-selbar',attr:{hidden:''}})
+    const selAct=(label,icon,act,cls='')=>{
+      const btn=this.selBar.createEl('button',{cls,attr:{type:'button','aria-label':label,title:label}})
+      if(icon)setIcon(btn,icon)
+      btn.onclick=()=>{if(!this.active){act();this.draw()}}
+      return btn
+    }
+    this.selSwatches=colors.map((color,i)=>{
+      const btn=selAct(pens[i],null,()=>this.arrange('ink'+i),'ii-sel-swatch')
+      const dot=btn.createEl('span')
+      dot.style.backgroundColor=color
+      return btn
+    })
+    this.selFill=this.selBar.createEl('select',{cls:'ii-choice ii-sel-size',attr:{'aria-label':tr('填充颜色','Fill color'),title:tr('填充颜色','Fill color')}})
+    for(const [val,cn,en] of fillChoices)this.selFill.createEl('option',{attr:{value:val}}).textContent=tr(cn,en)
+    this.selFill.onchange=()=>{if(!this.active){this.arrange('fill:'+this.selFill.value);this.draw()}}
+    this.selRx=this.selBar.createEl('select',{cls:'ii-choice ii-sel-size',attr:{'aria-label':tr('圆角','Corner radius'),title:tr('圆角','Corner radius')}})
+    for(const [val,cn,en] of rxChoices)this.selRx.createEl('option',{attr:{value:val}}).textContent=tr(cn,en)
+    this.selRx.onchange=()=>{if(!this.active){this.arrange('rx:'+this.selRx.value);this.draw()}}
+    this.selWidth=this.selBar.createEl('select',{cls:'ii-choice ii-sel-size',attr:{'aria-label':tr('边框粗细','Stroke width'),title:tr('边框粗细','Stroke width')}})
+    for(const [val,label] of [['2',t('细')],['4',t('中')],['8',t('粗')]])this.selWidth.createEl('option',{attr:{value:val}}).textContent=label
+    this.selWidth.onchange=()=>{if(!this.active){this.arrange('width:'+this.selWidth.value);this.draw()}}
+    this.selFontSize=this.selBar.createEl('select',{cls:'ii-choice ii-sel-size',attr:{'aria-label':t('字号'),title:t('字号')}})
+    for(const sz of [18,24,32,40,56,72])this.selFontSize.createEl('option',{attr:{value:String(sz)}}).textContent=sz+' px'
+    this.selFontSize.onchange=()=>{
+      const items=this.selection()
+      const texts=items.filter(l=>l.text)
+      if(texts.length!==1||this.board.waiting)return
+      const old=texts[0],size=Number(this.selFontSize.value)
+      if(old.size===size)return
+      const host=items.length===2?items.find(l=>ports(l).length===4):null
+      const rows=old.text.split('\n'),c=this.ctx
+      c.save();c.font=size+'px sans-serif'
+      const w=Math.ceil(Math.max(...rows.map(s=>c.measureText(s).width)))+4
+      c.restore()
+      const h=Math.round(size*1.35)*rows.length
+      const box=host?bounds([host]):null
+      const lx=box?Math.round((box.left+box.right-w)/2):old.points[0][0]
+      const ly=box?Math.round((box.top+box.bottom-h)/2):old.points[0][1]
+      const next={...old,id:memberId(groupKey(old)),size,points:[[lx,ly],[lx+w,ly+h]]}
+      this.selected=new Set(host?[host.id,next.id]:[next.id])
+      this.board.edit({remove:[old],add:[next]})
+    }
+    this.selAlignLeft=selAct(tr('左对齐','Align left'),'align-start-vertical',()=>this.arrange('left'))
+    this.selAlignCenter=selAct(tr('左右居中','Center horizontally'),'align-center-vertical',()=>this.arrange('cx'))
+    this.selAlignTop=selAct(tr('顶端对齐','Align top'),'align-start-horizontal',()=>this.arrange('top'))
+    this.selSpaceX=selAct(tr('水平等间距','Space horizontally'),'align-horizontal-space-around',()=>this.arrange('spaceX'))
+    this.selCopy=selAct(t('复制选中笔迹'),'copy',()=>this.transform(24,24,true))
+    this.selFront=selAct(tr('置于顶层','Bring to front'),'bring-to-front',()=>this.arrange('front'))
+    this.selBack=selAct(tr('置于底层','Send to back'),'send-to-back',()=>this.arrange('back'))
+    this.selGroup=selAct(tr('组合','Group'),'group',()=>this.arrange('group'))
+    this.selUngroup=selAct(tr('取消组合','Ungroup'),'ungroup',()=>this.arrange('ungroup'))
+    this.selSave=selAct(tr('保存为模板','Save template'),'bookmark-plus',()=>this.library())
+    this.selDelete=selAct(t('删除选中笔迹'),'trash-2',()=>this.transform(0,0,false,true),'ii-danger')
+    for(const name of ['pointerdown','touchstart'])this.selBar.addEventListener(name,e=>e.stopPropagation())
+    if(typeof ResizeObserver!=='undefined'){
+      this.resizer=new ResizeObserver(()=>{if(this.resizeCanvas())this.paint()})
+      this.resizer.observe(this.viewport)
+    }
     installZoom(this)
     desktopInput(this)
     root.addEventListener('click',e=>{
@@ -1278,26 +1878,65 @@ class Panel extends MarkdownRenderChild {
     canvas.ondblclick=e=>{
       if(!this.editing||b.waiting||this.active||!b.ready||this.prefs.mode!=='select')return
       const rect=canvas.getBoundingClientRect()
-      const at=this.world((e.clientX-rect.left)*1200/rect.width,(e.clientY-rect.top)*640/rect.height).map(Math.round)
+      const at=this.world((e.clientX-rect.left)*this.viewW/rect.width,(e.clientY-rect.top)*this.viewH/rect.height).map(Math.round)
       const hit=this.hit(at,7)
       if(hit?.text)this.editText(at)
       else if(hit&&ports(hit).length)this.editText(at,hit)
     }
-    const begin=(e,button)=>{
-      const p=this.prefs
-      if(!this.editing||b.waiting||!b.ready || this.active || p.mode==='pan' || (e.pointerType==='touch'&&p.mode!=='text'&&!(this.tablet&&p.mode==='select')) || (button!==0&&button!==5)) return
-      e.preventDefault()
-      if(canvas.ownerDocument.activeElement!==canvas)canvas.focus({preventScroll:true})
-      try{canvas.setPointerCapture(e.pointerId)}catch(err){
+    const expectLost=this.expectLost=new Map()
+    const captureCanvas=id=>{
+      try{canvas.setPointerCapture(id)}catch(err){
         if(err.name!=='NotFoundError')throw err
       }
-      const mode=button===5?'erase':p.mode
+    }
+    this.releaseActive=a=>{
+      if(!a||a.fromTouch)return
+      if(a.captured){
+        expectLost.set(a.pid,(expectLost.get(a.pid)||0)+1)
+        a.captured=false
+      }
+      try{if(canvas.hasPointerCapture?.(a.pid))canvas.releasePointerCapture(a.pid)}catch{ /* The pointer may already have been released. */ }
+    }
+    const begin=(e,button,fromTouch=false)=>{
+      const p=this.prefs
+      const barrelErase=e.pointerType==='pen'&&(button===5||!!(e.buttons&32))
+      const resume=this.tablet&&e.pointerType==='pen'&&button===0&&inkTool(p.mode)&&b.canQueueInk
+      if(!this.editing||b.waiting&&!resume||!b.ready || this.active || p.mode==='pan' || (e.pointerType==='touch'&&p.mode!=='text'&&!(this.tablet&&p.mode==='select')) || (button!==0&&button!==5&&!barrelErase)) return
+      if(e.cancelable)e.preventDefault()
+      this.penHover=null
+      if(this.tablet&&(this.parent||this.companion)&&(this.drawerMode||this.moreOpen)){
+        this.drawerMode=null;this.moreOpen=false
+        this.draw()
+      }
+      if(!this.tablet&&canvas.ownerDocument.activeElement!==canvas)canvas.focus({preventScroll:true})
+      if(!fromTouch)captureCanvas(e.pointerId)
+      const mode=barrelErase?'erase':p.mode
       const marker=mode==='marker'
-      const width=this.tablet&&marker?(p.markerWidth??b.plugin.options.width):p.width
-      this.active={startedAsInk:inkTool(mode),pen:e.pointerType==='pen',duplicate:!this.tablet&&e.altKey&&['select','lasso'].includes(mode),touch:e.pointerType==='touch',pid:e.pointerId,mode,hidden:new Set(),line:{id:uid(),color:marker?markers[p.marker]:colors[p.ink],width:marker?width*7:width,marker,points:[]}}
+      const isShape=shapes.includes(mode)||mode==='connect'||mode==='auto'
+      const width=this.tablet&&marker?(p.markerWidth??b.plugin.options.width):this.tablet&&isShape?(p.shapeWidth??p.width):p.width
+      const inkIdx=this.tablet&&isShape?(p.shapeInk??p.ink):p.ink
+      this.active={startedAsInk:inkTool(mode),pen:e.pointerType==='pen',fromTouch,duplicate:!this.tablet&&e.altKey&&['select','lasso'].includes(mode),touch:e.pointerType==='touch',pid:e.pointerId,mode,hidden:new Set(),line:{id:uid(),color:marker?markers[p.marker]:colors[inkIdx],width:marker?width*7:width,marker,points:[]}}
       if(p.dash&&(shapes.includes(mode)||mode==='connect'||mode==='auto'))this.active.line.dash=p.dash
+      if(p.fill&&(mode==='rect'||mode==='oval'))this.active.line.fill=p.fill
+      if(p.rx&&mode==='rect')this.active.line.rx=p.rx
+    }
+    const adoptTouch=e=>{
+      this.active.fromTouch=false
+      this.active.touchId=null
+      this.active.pid=e.pointerId
+      captureCanvas(e.pointerId)
+    }
+    canvas.ongotpointercapture=e=>{
+      expectLost.delete(e.pointerId)
+      if(this.active?.pid===e.pointerId)this.active.captured=true
     }
     canvas.onpointerdown=e=>{
+      if(this.tablet&&e.pointerType==='pen')this.lastPenAt=Date.now()
+      if(this.active?.fromTouch&&e.pointerType==='pen'){
+        adoptTouch(e)
+        this.sample(e)
+        return
+      }
       if(this.active)return
       begin(e,e.button)
       if(this.active)this.sample(e)
@@ -1313,21 +1952,137 @@ class Panel extends MarkdownRenderChild {
     canvas.onpointermove=e=>{
       if(!this.active&&this.editing&&e.pointerType==='mouse'&&this.prefs.mode==='select'){
         const rect=canvas.getBoundingClientRect()
-        const at=this.world((e.clientX-rect.left)*1200/rect.width,(e.clientY-rect.top)*640/rect.height)
-        canvas.style.cursor=this.handleAt(at)?'grab':'default'
+        const at=this.world((e.clientX-rect.left)*this.viewW/rect.width,(e.clientY-rect.top)*this.viewH/rect.height)
+        const rh=this.resizeHandleAt(at)
+        const hovered=this.hoverShape(at)
+        const port=!rh&&this.portAt(at,hovered)
+        if(this.hoverNode!==hovered||this.hoverPort?.key!==port?.key){
+          this.hoverNode=hovered
+          this.hoverPort=port
+          this.paintLive()
+        }
+        const cursors={nw:'nwse-resize',se:'nwse-resize',ne:'nesw-resize',sw:'nesw-resize',n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize'}
+        canvas.style.cursor=rh?cursors[rh.handle]:port?'crosshair':this.handleAt(at)?'grab':'default'
       }
-      if(!this.active&&this.tablet&&inkTool(this.prefs.mode)&&e.pointerType==='pen'&&e.buttons===1&&e.pressure>0){
-        begin(e,0)
+      const penContact=e.pointerType==='pen'&&((e.buttons&1)||e.pressure>0||!!(e.buttons&32))
+      if(!this.active&&this.editing&&e.pointerType==='pen'&&!penContact){
+        const rect=canvas.getBoundingClientRect()
+        if(rect.width&&rect.height){
+          const at=this.world((e.clientX-rect.left)*this.viewW/rect.width,(e.clientY-rect.top)*this.viewH/rect.height)
+          this.penHover={x:at[0],y:at[1]}
+          this.paintLive()
+        }
+      }
+      if(this.tablet&&penContact){
+        this.lastPenAt=Date.now()
+        if(this.active?.fromTouch){
+          adoptTouch(e)
+        }else if(inkTool(this.prefs.mode)){
+          if(this.active&&this.active.pid!==e.pointerId&&(this.active.pen||this.active.touch)){
+            if(this.active.touch)this.abort()
+            else this.interruptPen()
+          }
+          if(!this.active){
+            this.clearTouchGesture?.()
+            begin(e,0)
+          }
+        }
       }
       if(this.active?.pid===e.pointerId)sampleInput(e)
     }
-    canvas.onpointerup=e=>{if(this.active?.pid===e.pointerId){sampleInput(e);this.finish()}}
-    canvas.onpointercancel=canvas.onlostpointercapture=e=>{
+    canvas.onpointerup=e=>{
+      if(this.active?.pid===e.pointerId){
+        if(this.tablet&&e.pointerType==='pen')this.lastPenAt=Date.now()
+        sampleInput(e)
+        this.finish()
+      }
+    }
+    canvas.onpointercancel=e=>{
       if(this.active?.pid===e.pointerId)this.interruptPen()
     }
+    canvas.onpointerleave=()=>{
+      if(this.hoverNode||this.hoverPort||this.penHover){this.hoverNode=this.hoverPort=this.penHover=null;this.paintLive()}
+    }
+    canvas.onlostpointercapture=e=>{
+      const pending=expectLost.get(e.pointerId)||0
+      if(pending){
+        if(pending===1)expectLost.delete(e.pointerId)
+        else expectLost.set(e.pointerId,pending-1)
+        if(!this.active?.captured)return
+      }
+      if(this.active?.pid===e.pointerId){
+        this.active.captured=false
+        this.interruptPen()
+      }
+    }
+    // iPadOS WebKit can drop pointerdown/pointerup or trigger Scribble/selection
+    // during rapid letter-by-letter Apple Pencil strokes. Prevent default touch
+    // handling on the canvas and fall back to stylus TouchEvents when needed.
+    const findStylus=list=>Array.from(list||[]).find(t=>t.touchType==='stylus')
+    const touchEvent=touch=>({
+      clientX:touch.clientX,clientY:touch.clientY,
+      pressure:touch.force>0?clamp(touch.force,0,1):0,
+      pointerId:'touch:'+touch.identifier,pointerType:'pen',
+      button:0,buttons:1,shiftKey:false,altKey:false,
+      cancelable:false,preventDefault(){}
+    })
+    const startStylusTouch=touch=>{
+      this.lastPenAt=Date.now()
+      if(this.active?.touch)this.abort()
+      if(this.active?.pen&&this.active.fromTouch&&this.active.touchId!==touch.identifier)this.interruptPen()
+      if(this.active)return
+      this.clearTouchGesture?.()
+      const synth=touchEvent(touch)
+      begin(synth,0,true)
+      if(this.active){
+        this.active.touchId=touch.identifier
+        this.sample(synth)
+      }
+    }
+    canvas.addEventListener('touchstart',e=>{
+      if(!this.editing)return
+      const stylus=findStylus(e.changedTouches)||findStylus(e.touches)
+      if((stylus||this.tablet)&&e.cancelable)e.preventDefault()
+      if(stylus&&this.tablet&&inkTool(this.prefs.mode))startStylusTouch(stylus)
+    },{passive:false})
+    canvas.addEventListener('touchmove',e=>{
+      if(!this.editing)return
+      const stylus=this.active?.fromTouch
+        ?Array.from(e.changedTouches).find(t=>t.identifier===this.active.touchId)
+        :findStylus(e.changedTouches)
+      if((stylus||findStylus(e.touches)||this.tablet)&&e.cancelable)e.preventDefault()
+      if(this.active?.fromTouch){
+        if(stylus)this.sample(touchEvent(stylus))
+      }else if(stylus&&this.tablet&&inkTool(this.prefs.mode)&&!this.active){
+        startStylusTouch(stylus)
+      }
+    },{passive:false})
+    const endStylusTouch=e=>{
+      if(!this.editing)return
+      if(this.active?.fromTouch){
+        const stylus=Array.from(e.changedTouches).find(t=>t.identifier===this.active.touchId)
+        if(!stylus)return
+        if(e.cancelable)e.preventDefault()
+        this.lastPenAt=Date.now()
+        if(e.type==='touchend'){this.sample(touchEvent(stylus));this.finish()}
+        else this.interruptPen()
+        return
+      }
+      const stylus=findStylus(e.changedTouches)
+      if(stylus&&!findStylus(e.touches)&&this.active?.pen&&this.active.startedAsInk){
+        this.lastPenAt=Date.now()
+        if(e.type==='touchend'){this.sample(touchEvent(stylus));this.finish()}
+        else this.interruptPen()
+      }
+    }
+    canvas.addEventListener('touchend',endStylusTouch,{passive:false})
+    canvas.addEventListener('touchcancel',endStylusTouch,{passive:false})
     this.draw()
-    if(!b.diagnostic)b.plugin.session?.watch(b)
-    b.sync()
+    if(!this.parent){
+      if(!b.diagnostic)b.plugin.session?.watch(b)
+      b.sync()
+      if(fresh&&!b.diagnostic)this.win.requestAnimationFrame(()=>{if(root.isConnected&&!this.dialog&&!this.fullscreenDialog)this.edit.click()})
+    }
   }
   interruptPen(){
     const a=this.active
@@ -1337,11 +2092,12 @@ class Panel extends MarkdownRenderChild {
     else this.abort()
   }
   abort(){
-    clearTimeout(this.active?.timer)
+    const a=this.active
+    this.win.clearTimeout(a?.timer)
     this.active=null
+    this.releaseActive?.(a)
     if(this.prefs.mode==='text')this.selected.clear()
     this.paint()
-    this.board.mirror?.publish(true)
   }
   findText(at){
     return this.board.lines.slice().reverse().find(l=>l.text&&inside(bounds([l]),at,6/this.zoom))
@@ -1471,10 +2227,20 @@ class Panel extends MarkdownRenderChild {
     const old=this.findText(at)||(labels.length===1?labels[0]:null)
     const key=node?groupKey(node)||newGroup():old&&groupKey(old)
     const [x,y]=old?.points[0]||at
-    const d=this.textDialog=this.root.ownerDocument.body.createEl('dialog',{cls:'ii-dialog ii-text'})
+    const inline=!this.tablet&&!!this.hud&&!b.diagnostic
+    const d=this.textDialog=(inline?this.hud:this.root.ownerDocument.body).createEl('dialog',{cls:inline?'ii-inline-text ii-text':'ii-dialog ii-text'})
     d.setAttribute('aria-label',t('文本框'))
-    d.onclose=()=>{d.remove();this.textDialog=null}
-    const input=d.createEl('textarea',{attr:{'aria-label':t('文本框'),placeholder:t('输入文字'),rows:4,maxlength:2000}})
+    if(inline&&old){this.editingTextId=old.id;this.paintStatic()}
+    let outsideHandler
+    const cleanup=()=>{
+      if(outsideHandler){this.root.ownerDocument.removeEventListener('pointerdown',outsideHandler,true);outsideHandler=null}
+      if(this.textDialog===d)this.textDialog=null
+      d.remove()
+      if(this.editingTextId){this.editingTextId=null;this.paintStatic()}
+    }
+    const dismiss=()=>{if(d.open)d.close();cleanup()}
+    d.onclose=cleanup
+    const input=d.createEl('textarea',{attr:{'aria-label':t('文本框'),placeholder:t('输入文字'),rows:inline?1:4,maxlength:2000}})
     input.value=old?.text||''
     const row=d.createDiv({cls:'ii-text-row'})
     const sizes=row.createEl('select',{attr:{'aria-label':t('字号')}})
@@ -1505,12 +2271,12 @@ class Panel extends MarkdownRenderChild {
         remove.push(...follow(b.lines,remove,add,false,this.height,true))
       }
       this.selected.clear()
-      b.change({remove,add})
-      d.close()
+      b.edit({remove,add})
+      dismiss()
       if(!this.tablet)this.canvas.focus({preventScroll:true})
     }
     if(old)button(t('删除文字'),()=>commit([])).className='ii-delete'
-    button(t('取消'),()=>d.close())
+    button(t('取消'),dismiss)
     const save=()=>{
       const text=input.value
       if(!text.trim()||!cleanText(text)){input.focus();return}
@@ -1530,15 +2296,84 @@ class Panel extends MarkdownRenderChild {
     button(t('保存文字'),save).className='mod-cta'
     d.onkeydown=e=>{
       e.stopPropagation()
-      if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();save()}
+      if(!e.isComposing&&e.key==='Escape'){e.preventDefault();dismiss();if(!this.tablet)this.canvas.focus({preventScroll:true})}
+      else if(!e.isComposing&&e.key==='Enter'&&(e.metaKey||e.ctrlKey)){e.preventDefault();save()}
     }
-    d.showModal()
+    if(inline){
+      const controls=d.createDiv({cls:'ii-inline-bar'})
+      controls.append(row,actions)
+      d.prepend(controls)
+      const syncStyle=()=>{
+        const rect=this.viewport.getBoundingClientRect()
+        const scale=this.zoom*(rect.width||this.viewW)/this.viewW
+        const px=Math.max(13,Math.round(Number(sizes.value)*scale))
+        input.style.fontSize=px+'px'
+        input.style.color=displayColor(palette.value,this.dark)
+        input.style.removeProperty('height')
+        input.style.height=Math.max(px*1.45,input.scrollHeight)+'px'
+        const box=node?bounds([node]):old?bounds([old]):null
+        const ax=box?(box.left+box.right)/2:x,ay=box?box.top:y
+        const sx=(ax-this.x)*scale,sy=(ay-this.y)*scale
+        const dw=Math.min(340,Math.max(210,rect.width-80))
+        const left=clamp(Math.round(box?sx-dw/2:sx),58,Math.max(58,rect.width-dw-12))
+        const top=clamp(Math.round(sy-42),54,Math.max(54,rect.height-120))
+        d.style.left=left+'px'
+        d.style.top=top+'px'
+      }
+      input.oninput=sizes.onchange=palette.onchange=syncStyle
+      for(const name of ['pointerdown','mousedown','click','dblclick'])d.addEventListener(name,e=>e.stopPropagation())
+      d.show()
+      syncStyle()
+      outsideHandler=e=>{
+        if(d.open&&!d.contains(e.target)){
+          if(e.target===this.canvas){e.stopImmediatePropagation();if(e.cancelable)e.preventDefault()}
+          if(input.value.trim()&&cleanText(input.value))save()
+          else dismiss()
+        }
+      }
+      this.root.ownerDocument.addEventListener('pointerdown',outsideHandler,true)
+    }else d.showModal()
     input.focus()
   }
+  enterFullscreen(){
+    if(this.fullscreenDialog||this.tablet||this.parent||this.companion||this.board.diagnostic)return
+    const doc=this.root.ownerDocument
+    const h=Math.round(this.root.getBoundingClientRect().height)
+    const ph=this.placeholder=doc.createElement('div')
+    ph.className='ii-placeholder'
+    if(h>0)ph.style.height=h+'px'
+    if(this.root.parentElement)this.root.before(ph)
+    const dialog=this.fullscreenDialog=doc.body.createEl('dialog',{cls:'ii-dialog ii-desktop-dialog'})
+    dialog.setAttribute('aria-label',t('编辑画板'))
+    dialog.appendChild(this.root)
+    dialog.oncancel=e=>{
+      e.preventDefault()
+      if(this.textDialog?.open||this.active)return
+      if(this.selected.size){this.selected.clear();this.draw();return}
+      this.leaveEdit()
+      if(this.root.isConnected)this.draw()
+    }
+    dialog.showModal()
+  }
+  exitFullscreen(){
+    const dialog=this.fullscreenDialog
+    if(!dialog)return
+    this.fullscreenDialog=null
+    dialog.oncancel=null
+    if(this.placeholder?.isConnected)this.placeholder.replaceWith(this.root)
+    else if(this.containerEl?.isConnected)this.containerEl.appendChild(this.root)
+    this.placeholder=null
+    if(dialog.open)dialog.close()
+    dialog.remove()
+  }
   expand(){
+    if(this.dialog||!this.editing&&!this.tablet)return
+    this.clearGesture()
+    if(this.tablet)this.editing=false
     const dialog=this.dialog=this.root.ownerDocument.body.createEl('dialog',{cls:'ii-dialog'})
     dialog.setAttribute('aria-label',t('放大书写'))
     const child=this.child=new Panel(dialog,this.board,this)
+    if(this.tablet)dialog.classList.add('ii-tablet-dialog')
     dialog.onclose=()=>this.collapse()
     dialog.showModal()
     child.load()
@@ -1546,6 +2381,7 @@ class Panel extends MarkdownRenderChild {
   collapse(){
     if(!this.dialog)return
     this.dialog.onclose=null
+    if(this.dialog.open)this.dialog.close()
     this.x=this.child.x;this.y=this.child.y;this.zoom=this.child.zoom
     this.child.unload()
     this.dialog.remove()
@@ -1556,10 +2392,42 @@ class Panel extends MarkdownRenderChild {
   history(redo){
     const b=this.board,from=redo?b.redo:b.undo,to=redo?b.undo:b.redo
     const d=from.pop()
-    if(d){this.selected.clear();to.push(d);b.change(redo?d:reverse(d),false)}
+    if(d){this.selected.clear();to.push(d);b.edit(redo?d:reverse(d),false)}
+  }
+  pixelScale(){
+    return this.viewW/(this.canvas.getBoundingClientRect().width||this.viewW)/this.zoom
+  }
+  resizeCanvas(){
+    const rect=this.viewport.getBoundingClientRect()
+    const cssW=rect.width,cssH=rect.height
+    if(!cssW||!cssH)return false
+    const aspect=cssW/cssH
+    const nextViewW=1200
+    const nextViewH=Math.abs(aspect-1200/640)<.02?640:Math.max(320,Math.round(1200/aspect))
+    const dpr=clamp(this.root.ownerDocument.defaultView?.devicePixelRatio||2,1,3)
+    let bw=Math.max(nextViewW*2,Math.round(cssW*dpr))
+    let bh=Math.round(bw*nextViewH/nextViewW)
+    const maxDim=3600,maxPixels=8000000
+    if(Math.max(bw,bh)>maxDim){
+      const k=maxDim/Math.max(bw,bh)
+      bw=Math.round(bw*k);bh=Math.round(bh*k)
+    }
+    if(bw*bh>maxPixels){
+      const k=Math.sqrt(maxPixels/(bw*bh))
+      bw=Math.round(bw*k);bh=Math.round(bh*k)
+    }
+    if(this.viewW===nextViewW&&this.viewH===nextViewH&&this.canvas.width===bw&&this.canvas.height===bh)return false
+    this.viewW=nextViewW
+    this.viewH=nextViewH
+    this.scaleX=bw/nextViewW
+    this.scaleY=bh/nextViewH
+    this.canvas.width=this.liveCanvas.width=bw
+    this.canvas.height=this.liveCanvas.height=bh
+    this.inkLayer=null
+    return true
   }
   hit(point,pixels){
-    const radius=pixels*1200/this.canvas.getBoundingClientRect().width/this.zoom
+    const radius=pixels*this.pixelScale()
     let interior
     const lines=this.board.lines
     for(let i=lines.length-1;i>=0;i--){
@@ -1578,7 +2446,7 @@ class Panel extends MarkdownRenderChild {
   handleAt(point){
     const info=this.selectedRoute()
     if(!info)return
-    let dist=(this.tablet?19:10)*1200/this.canvas.getBoundingClientRect().width/this.zoom,handle
+    let dist=(this.tablet?19:10)*this.pixelScale(),handle
     for(const name of ['start','end','mid']){
       if(!info[name])continue
       const d=Math.hypot(point[0]-info[name][0],point[1]-info[name][1])
@@ -1589,7 +2457,7 @@ class Panel extends MarkdownRenderChild {
   replaceRoute(old,line){
     if(this.board.waiting||!this.board.lines.some(l=>l.id===old.id))return
     this.selected=new Set([line.id])
-    this.board.change({remove:[old],add:[line]})
+    this.board.edit({remove:[old],add:[line]})
   }
   lineOption(key,value){
     const info=this.selectedRoute()
@@ -1630,7 +2498,33 @@ class Panel extends MarkdownRenderChild {
       const add=lines.map(l=>({...l,id:memberId(groupKey(l)),color:(l.marker?markers:colors)[index]}))
       this.selected=new Set(add.map(l=>l.id))
       lines.push(...follow(this.board.lines,lines,add,false,this.height,true))
-      this.board.change({remove:lines,add})
+      this.board.edit({remove:lines,add})
+      return
+    }
+    if(action.startsWith('fill:')){
+      const fill=action.slice(5)||undefined
+      const add=lines.map(l=>ports(l).length===4?{...l,id:memberId(groupKey(l)),fill}:{...l,id:memberId(groupKey(l))})
+      this.selected=new Set(add.map(l=>l.id))
+      lines.push(...follow(this.board.lines,lines,add,false,this.height,true))
+      this.board.edit({remove:lines,add})
+      return
+    }
+    if(action.startsWith('rx:')){
+      const rx=Number(action.slice(3))||undefined
+      const add=lines.map(l=>isRectShape(l)?{...l,id:memberId(groupKey(l)),rx}:{...l,id:memberId(groupKey(l))})
+      this.selected=new Set(add.map(l=>l.id))
+      lines.push(...follow(this.board.lines,lines,add,false,this.height,true))
+      this.board.edit({remove:lines,add})
+      return
+    }
+    if(['front','back','up','down'].includes(action)){this.reorder(action);return}
+    if(action.startsWith('width:')){
+      const width=Number(action.slice(6))
+      if(![2,4,8].includes(width))return
+      const add=lines.map(l=>!l.text&&!l.marker?{...l,id:memberId(groupKey(l)),width,widths:undefined}:{...l,id:memberId(groupKey(l))})
+      this.selected=new Set(add.map(l=>l.id))
+      lines.push(...follow(this.board.lines,lines,add,false,this.height,true))
+      this.board.edit({remove:lines,add})
       return
     }
     const box=bounds(items),factor=action==='grow'?1.25:action==='shrink'?0.8:1
@@ -1672,37 +2566,353 @@ class Panel extends MarkdownRenderChild {
     if(add.some(l=>!l.points.every(validPoint)))return new Notice(t('坐标超出画板'))
     this.selected=new Set(add.map(l=>l.id))
     lines.push(...follow(this.board.lines,lines,add,false,this.height,true))
-    this.board.change({remove:lines,add})
+    this.board.edit({remove:lines,add})
+  }
+  reorder(dir){
+    const all=this.board.lines,selected=this.selection()
+    if(!selected.length||selected.length===all.length||this.board.waiting||this.active)return
+    const selSet=new Set(selected.map(l=>l.id))
+    const picked=all.filter(l=>selSet.has(l.id))
+    const rest=all.filter(l=>!selSet.has(l.id))
+    let nextOrder
+    if(dir==='front')nextOrder=[...rest,...picked]
+    else if(dir==='back')nextOrder=[...picked,...rest]
+    else if(dir==='up'){
+      let maxIdx=-1
+      all.forEach((l,i)=>{if(selSet.has(l.id))maxIdx=i})
+      if(maxIdx>=all.length-1)return
+      const above=all[maxIdx+1],g=groupKey(above)
+      const skip=new Set(g?all.filter(l=>groupKey(l)===g).map(l=>l.id):[above.id])
+      let insertAfter=-1
+      rest.forEach((l,i)=>{if(skip.has(l.id))insertAfter=i})
+      nextOrder=[...rest.slice(0,insertAfter+1),...picked,...rest.slice(insertAfter+1)]
+    }else if(dir==='down'){
+      const minIdx=all.findIndex(l=>selSet.has(l.id))
+      if(minIdx<=0)return
+      const below=all[minIdx-1],g=groupKey(below)
+      const skip=new Set(g?all.filter(l=>groupKey(l)===g).map(l=>l.id):[below.id])
+      const insertBefore=rest.findIndex(l=>skip.has(l.id))
+      nextOrder=[...rest.slice(0,insertBefore),...picked,...rest.slice(insertBefore)]
+    }
+    if(!nextOrder)return
+    let firstDiff=nextOrder.findIndex((l,i)=>l!==all[i])
+    if(firstDiff<0)return
+    // Ensure any earlier connector referencing a re-ID'd tail node stays linked cleanly.
+    const tailSet=new Set(all.slice(firstDiff).map(l=>l.id))
+    for(let i=0;i<firstDiff;i++){
+      if(all[i].link?.split(':').some(k=>tailSet.has(k.slice(0,-1)))){firstDiff=0;break}
+    }
+    const tailOld=all.slice(firstDiff),tailNew=nextOrder.slice(firstDiff)
+    const idMap=new Map(tailNew.map(l=>[l.id,memberId(groupKey(l))]))
+    const remap=link=>link.split(':').map(k=>{const n=idMap.get(k.slice(0,-1));return n?n+k.slice(-1):k}).join(':')
+    const add=tailNew.map(l=>({...l,id:idMap.get(l.id),link:l.link?remap(l.link):undefined}))
+    this.selected=new Set(picked.map(l=>idMap.get(l.id)))
+    this.board.edit({remove:tailOld,add})
+  }
+  resizeHandles(box){
+    const pad=10,l=box.left-pad,t=box.top-pad,r=box.right+pad,b=box.bottom+pad
+    const mx=(l+r)/2,my=(t+b)/2
+    return [['nw',l,t],['n',mx,t],['ne',r,t],['e',r,my],['se',r,b],['s',mx,b],['sw',l,b],['w',l,my]]
+  }
+  resizeHandleAt(point){
+    if(!this.editing||!['select','lasso'].includes(this.prefs.mode)||!this.selected.size||this.selectedRoute())return null
+    const lines=this.selection()
+    if(!lines.length)return null
+    const box=bounds(lines)
+    let best=(this.tablet?20:10)*this.pixelScale(),hit=null
+    for(const [handle,hx,hy] of this.resizeHandles(box)){
+      const d=Math.hypot(point[0]-hx,point[1]-hy)
+      if(d<best){best=d;hit={handle,box,lines}}
+    }
+    return hit
+  }
+  hoverShape(point){
+    if(this.tablet||!this.editing||this.prefs.mode!=='select'||this.board.waiting)return null
+    const pad=18*this.pixelScale()
+    const lines=this.board.lines
+    for(let i=lines.length-1;i>=0;i--){
+      const l=lines[i]
+      if(ports(l).length===4&&inside(strokeBounds(l),point,pad))return l
+    }
+    return null
+  }
+  portAt(point,shape=this.hoverNode){
+    if(this.tablet||!this.editing||this.prefs.mode!=='select'||this.board.waiting)return null
+    const target=shape||this.hoverShape(point)
+    if(!target)return null
+    const pts=ports(target)
+    let best=11*this.pixelScale(),hit=null
+    pts.forEach((pt,index)=>{
+      const d=Math.hypot(point[0]-pt[0],point[1]-pt[1])
+      if(d<best){best=d;hit={line:target,index,point:pt,key:target.id+index}}
+    })
+    return hit
+  }
+  computeResize(a,p,keepRatio,fromCenter){
+    const ob=a.origBox,h=a.resizeHandle
+    let {left,top,right,bottom}=ob
+    const ow=Math.max(1,right-left),oh=Math.max(1,bottom-top)
+    const minSize=12
+    const cx=(left+right)/2,cy=(top+bottom)/2
+    const hasL=h.includes('w'),hasR=h.includes('e'),hasT=h.includes('n'),hasB=h.includes('s')
+    if(hasL)left=Math.min(p[0],right-minSize)
+    if(hasR)right=Math.max(p[0],left+minSize)
+    if(hasT)top=Math.min(p[1],bottom-minSize)
+    if(hasB)bottom=Math.max(p[1],top+minSize)
+    if(fromCenter){
+      if(hasL||hasR){const hw=Math.max(minSize/2,Math.abs(p[0]-cx));left=cx-hw;right=cx+hw}
+      if(hasT||hasB){const hh=Math.max(minSize/2,Math.abs(p[1]-cy));top=cy-hh;bottom=cy+hh}
+    }
+    if(keepRatio&&(hasL||hasR)&&(hasT||hasB)){
+      const sx=(right-left)/ow,sy=(bottom-top)/oh,s=Math.max(sx,sy)
+      const nw=ow*s,nh=oh*s
+      if(fromCenter){left=cx-nw/2;right=cx+nw/2;top=cy-nh/2;bottom=cy+nh/2}
+      else{
+        if(hasL)left=right-nw;else right=left+nw
+        if(hasT)top=bottom-nh;else bottom=top+nh
+      }
+    }
+    a.guides=[];a.sizeGuides=[]
+    const others=this.snapNodes(this.selected)
+    const edges=(b,k)=>k?[b.top,b.bottom,b.cy]:[b.left,b.right,b.cx]
+    const tol=7*this.pixelScale()
+    if(!keepRatio&&!fromCenter&&!a.noSnap){
+      if(hasL||hasR){
+        let best=tol,snapV
+        const cur=hasL?left:right
+        for(const b of others)for(const v of edges(b,0)){
+          const d=Math.abs(v-cur)
+          if(d<best){best=d;snapV=v}
+        }
+        if(snapV!==undefined){
+          if(hasL&&snapV<=right-minSize){left=snapV;a.guides[0]=snapV}
+          else if(hasR&&snapV>=left+minSize){right=snapV;a.guides[0]=snapV}
+        }else{
+          let bestW=tol,match
+          const curW=right-left
+          for(const b of others){
+            const d=Math.abs(b.w-curW)
+            if(b.w>=minSize&&d<bestW){bestW=d;match=b}
+          }
+          if(match){
+            if(hasL)left=right-match.w;else right=left+match.w
+            a.sizeGuides.push({axis:0,size:Math.round(match.w),ref:match,cur:{left,top,right,bottom}})
+          }
+        }
+      }
+      if(hasT||hasB){
+        let best=tol,snapV
+        const cur=hasT?top:bottom
+        for(const b of others)for(const v of edges(b,1)){
+          const d=Math.abs(v-cur)
+          if(d<best){best=d;snapV=v}
+        }
+        if(snapV!==undefined){
+          if(hasT&&snapV<=bottom-minSize){top=snapV;a.guides[1]=snapV}
+          else if(hasB&&snapV>=top+minSize){bottom=snapV;a.guides[1]=snapV}
+        }else{
+          let bestH=tol,match
+          const curH=bottom-top
+          for(const b of others){
+            const d=Math.abs(b.h-curH)
+            if(b.h>=minSize&&d<bestH){bestH=d;match=b}
+          }
+          if(match){
+            if(hasT)top=bottom-match.h;else bottom=top+match.h
+            a.sizeGuides.push({axis:1,size:Math.round(match.h),ref:match,cur:{left,top,right,bottom}})
+          }
+        }
+      }
+      for(const sg of a.sizeGuides)sg.cur={left,top,right,bottom}
+    }
+    const nw=right-left,nh=bottom-top,sx=nw/ow,sy=nh/oh
+    const project=pt=>[clamp(Math.round(left+(ob.right>ob.left?(pt[0]-ob.left)*sx:0)),-LIMIT,LIMIT),clamp(Math.round(top+(ob.bottom>ob.top?(pt[1]-ob.top)*sy:0)),-LIMIT,LIMIT)]
+    const hostShapes=a.origLines.filter(l=>ports(l).length===4)
+    const embedded=hostShapes.length===1&&a.origLines.length===2&&a.origLines.some(l=>l.text&&groupKey(l)&&groupKey(l)===groupKey(hostShapes[0]))
+    const add=a.origLines.map(l=>{
+      const next={...l,id:memberId(groupKey(l))}
+      const route=routeInfo(l)
+      if(route){
+        if(route.bend)route.bend=[route.bend[0]*sx,route.bend[1]*sy]
+        next.points=reroute(route,project(route.start),project(route.end))
+      }else next.points=l.points.map(project)
+      if(l.text){
+        if(embedded){
+          const tw=l.points[1][0]-l.points[0][0],th=l.points[1][1]-l.points[0][1]
+          const tx=Math.round((left+right-tw)/2),ty=Math.round((top+bottom-th)/2)
+          next.size=l.size
+          next.points=[[tx,ty],[tx+tw,ty+th]]
+        }else{
+          const target=l.size*Math.min(sx,sy)
+          next.size=[18,24,32,40,56,72].reduce((u,v)=>Math.abs(u-target)<Math.abs(v-target)?u:v)
+          next.points[1]=[next.points[0][0]+Math.round((l.points[1][0]-l.points[0][0])*next.size/l.size),next.points[0][1]+Math.round((l.points[1][1]-l.points[0][1])*next.size/l.size)]
+        }
+      }
+      return next
+    })
+    a.newBox={left,top,right,bottom}
+    a.previewLines=add
+  }
+  snapNodes(exclude=null){
+    const list=[]
+    for(const l of this.board.lines){
+      if(exclude?.has(l.id)||l.link)continue
+      if(!l.text&&!ports(l).length)continue
+      const b=bounds([l])
+      const w=b.right-b.left,h=b.bottom-b.top
+      if(w<4&&h<4)continue
+      list.push({...b,w,h,cx:(b.left+b.right)/2,cy:(b.top+b.bottom)/2})
+    }
+    return list
+  }
+  snapShapeCreate(a,p,keepRatio,noSnap){
+    a.guides=[];a.sizeGuides=[]
+    if(noSnap)return p
+    const others=this.snapNodes()
+    if(!others.length)return p
+    const tol=7*this.pixelScale()
+    let [x,y]=p
+    const [sx,sy]=a.start
+    const edges=(b,k)=>k?[b.top,b.bottom,b.cy]:[b.left,b.right,b.cx]
+    const dirX=x>=sx?1:-1,dirY=y>=sy?1:-1
+    let snappedX=false,snappedY=false
+    // 1. Edge & center alignment on moving corner
+    let bestX=tol,gx
+    for(const b of others)for(const v of edges(b,0)){
+      const d=Math.abs(v-x)
+      if(d<bestX){bestX=d;gx=v}
+    }
+    if(gx!==undefined){x=Math.round(gx);a.guides[0]=gx;snappedX=true}
+    let bestY=tol,gy
+    for(const b of others)for(const v of edges(b,1)){
+      const d=Math.abs(v-y)
+      if(d<bestY){bestY=d;gy=v}
+    }
+    if(gy!==undefined){y=Math.round(gy);a.guides[1]=gy;snappedY=true}
+    // 2. Equal-width / equal-height snapping to existing CS nodes (when not ratio-locked)
+    if(!keepRatio){
+      const curW=Math.abs(x-sx),curH=Math.abs(y-sy)
+      if(!snappedX&&curW>=16){
+        let bestW=tol,match
+        for(const b of others){
+          const d=Math.abs(b.w-curW)
+          if(b.w>=16&&d<bestW){bestW=d;match=b}
+        }
+        if(match){
+          x=clamp(Math.round(sx+dirX*match.w),-LIMIT,LIMIT)
+          a.sizeGuides.push({axis:0,size:Math.round(match.w),ref:match,cur:{left:Math.min(sx,x),right:Math.max(sx,x),top:Math.min(sy,y),bottom:Math.max(sy,y)}})
+        }
+      }
+      if(!snappedY&&curH>=16){
+        let bestH=tol,match
+        for(const b of others){
+          const d=Math.abs(b.h-curH)
+          if(b.h>=16&&d<bestH){bestH=d;match=b}
+        }
+        if(match){
+          y=clamp(Math.round(sy+dirY*match.h),-LIMIT,LIMIT)
+          a.sizeGuides.push({axis:1,size:Math.round(match.h),ref:match,cur:{left:Math.min(sx,x),right:Math.max(sx,x),top:Math.min(sy,y),bottom:Math.max(sy,y)}})
+        }
+      }
+      const box={left:Math.min(sx,x),right:Math.max(sx,x),top:Math.min(sy,y),bottom:Math.max(sy,y)}
+      for(const sg of a.sizeGuides)sg.cur=box
+    }
+    return [x,y]
   }
   guides(a){
     const items=this.selection()
-    a.guides=[]
-    if(!items.length||a.duplicate)return
+    a.guides=[];a.gapGuides=[];a.snap=[0,0]
+    if(!items.length||a.duplicate||a.noSnap)return
     const box=bounds(items),delta=a.end.map((v,i)=>v-a.start[i])
     if(Math.hypot(...delta)<1)return
-    const edges=(b,k)=>k?[b.top,b.bottom,(b.top+b.bottom)/2]:[b.left,b.right,(b.left+b.right)/2]
-    const others=this.board.lines.filter(l=>!this.selected.has(l.id)&&!l.link&&(l.text||ports(l).length)).map(l=>bounds([l]))
+    const edges=(b,k)=>k?[b.top,b.bottom,b.cy]:[b.left,b.right,b.cx]
+    const others=this.snapNodes(this.selected)
+    const tol=7*this.pixelScale()
     for(const k of [0,1]){
-      let best=5*1200/this.canvas.getBoundingClientRect().width/this.zoom
+      let best=tol,shift=0
       for(const b of others)for(const v of edges(b,k))for(const u of edges(box,k)){
         const d=v-u-delta[k]
-        if(Math.abs(d)<best){a.guides[k]=v;best=Math.abs(d)}
+        if(Math.abs(d)<best){a.guides[k]=v;best=Math.abs(d);shift=d}
+      }
+      if(a.guides[k]!==undefined)a.snap[k]=Math.round(shift)
+    }
+    // Equal-spacing (smart distribution) snap along any axis not already locked by an edge guide.
+    const moved={
+      left:box.left+delta[0]+a.snap[0],right:box.right+delta[0]+a.snap[0],
+      top:box.top+delta[1]+a.snap[1],bottom:box.bottom+delta[1]+a.snap[1]
+    }
+    moved.w=moved.right-moved.left;moved.h=moved.bottom-moved.top
+    moved.cx=(moved.left+moved.right)/2;moved.cy=(moved.top+moved.bottom)/2
+    for(const k of [0,1]){
+      if(a.guides[k]!==undefined)continue
+      const lo=k?'top':'left',hi=k?'bottom':'right',sz=k?'h':'w',cLo=k?'left':'top',cHi=k?'right':'bottom'
+      const peers=others.filter(b=>b[cHi]>=moved[cLo]-24&&b[cLo]<=moved[cHi]+24).sort((u,v)=>u[lo]-v[lo])
+      if(peers.length<2)continue
+      let best=tol,snapShift,spans
+      const leftPeers=peers.filter(b=>b[hi]<=moved[lo]+tol)
+      const rightPeers=peers.filter(b=>b[lo]>=moved[hi]-tol)
+      // Case 1: Between two neighbors A [gap] M [gap] B
+      if(leftPeers.length&&rightPeers.length){
+        const L=leftPeers.at(-1),R=rightPeers[0]
+        const total=R[lo]-L[hi]-moved[sz]
+        if(total>8){
+          const target=L[hi]+total/2
+          const d=target-moved[lo]
+          if(Math.abs(d)<best){
+            best=Math.abs(d);snapShift=d
+            const mLo=moved[lo]+d,mHi=mLo+moved[sz]
+            const mid=(Math.max(L[cLo],moved[cLo],R[cLo])+Math.min(L[cHi],moved[cHi],R[cHi]))/2
+            spans=[[L[hi],mLo,mid],[mHi,R[lo],mid]]
+          }
+        }
+      }
+      // Case 2: Trailing neighbor pair A [g] B [g] M
+      if(leftPeers.length>=2){
+        const A=leftPeers.at(-2),B=leftPeers.at(-1)
+        const g=B[lo]-A[hi]
+        if(g>4){
+          const d=(B[hi]+g)-moved[lo]
+          if(Math.abs(d)<best){
+            best=Math.abs(d);snapShift=d
+            const midA=(Math.max(A[cLo],B[cLo])+Math.min(A[cHi],B[cHi]))/2
+            const midB=(Math.max(B[cLo],moved[cLo])+Math.min(B[cHi],moved[cHi]))/2
+            spans=[[A[hi],B[lo],midA],[B[hi],moved[lo]+d,midB]]
+          }
+        }
+      }
+      // Case 3: Leading neighbor pair M [g] A [g] B
+      if(rightPeers.length>=2){
+        const A=rightPeers[0],B=rightPeers[1]
+        const g=B[lo]-A[hi]
+        if(g>4){
+          const d=(A[lo]-g-moved[sz])-moved[lo]
+          if(Math.abs(d)<best){
+            best=Math.abs(d);snapShift=d
+            const midA=(Math.max(moved[cLo],A[cLo])+Math.min(moved[cHi],A[cHi]))/2
+            const midB=(Math.max(A[cLo],B[cLo])+Math.min(A[cHi],B[cHi]))/2
+            spans=[[moved[hi]+d,A[lo],midA],[A[hi],B[lo],midB]]
+          }
+        }
+      }
+      if(snapShift!==undefined){
+        a.snap[k]=Math.round(snapShift)
+        for(const [s0,s1,cross] of spans)a.gapGuides.push({axis:k,from:s0,to:s1,cross,gap:Math.round(s1-s0)})
       }
     }
   }
   pasteObjects(clip=this.board.plugin.objectClip){
     const {lines}=clip
     const {left,right,top,bottom}=bounds(lines)
-    const [cx,cy]=this.world(600,320)
+    const [cx,cy]=this.world(this.viewW/2,this.viewH/2)
     const x=(left+right)/2,y=(top+bottom)/2
     const same=clip.path===this.board.path
     const step=Math.round(28/this.zoom)*(clip.index%8+(same?1:0))
-    const center=!same||Math.abs(x+step-cx)>540/this.zoom||Math.abs(y+step-cy)>280/this.zoom
+    const center=!same||Math.abs(x+step-cx)>(this.viewW*.45)/this.zoom||Math.abs(y+step-cy)>(this.viewH*.44)/this.zoom
     const [dx,dy]=offset(lines,center?Math.round(cx-x)+(same?0:step):step,center?Math.round(cy-y)+(same?0:step):step)
     const groups=new Map()
     const ids=new Map(lines.map(l=>[l.id,duplicateId(l,groups)]))
     const add=lines.map(l=>{
-      const copy={...l,id:ids.get(l.id),points:l.points.map(([u,v])=>[u+dx,v+dy])}
+      const copy={...l,id:ids.get(l.id),points:l.points.map(([u,v])=>[round1(u+dx),round1(v+dy)])}
       if(copy.link)copy.link=copy.link.split(':').map(key=>{
         const id=ids.get(key.slice(0,-1))
         return id?id+key.slice(-1):'_'
@@ -1712,7 +2922,7 @@ class Panel extends MarkdownRenderChild {
     clip.index++
     this.tools.get('select').click()
     this.selected=new Set(ids.values())
-    this.board.change({remove:[],add})
+    this.board.edit({remove:[],add})
   }
   transform(dx,dy,copy=false,remove=false){
     const lines=this.selection()
@@ -1720,28 +2930,55 @@ class Panel extends MarkdownRenderChild {
     const [tx,ty]=offset(lines,dx,dy,this.height)
     if(!remove&&!tx&&!ty)return
     const groups=new Map()
-    const add=remove?[]:lines.map(l=>({...l,id:copy?duplicateId(l,groups):memberId(groupKey(l)),points:l.points.map(([x,y])=>[x+tx,y+ty])}))
+    const add=remove?[]:lines.map(l=>({...l,id:copy?duplicateId(l,groups):memberId(groupKey(l)),points:l.points.map(([x,y])=>[round1(x+tx),round1(y+ty)])}))
     const selected=add.map(l=>l.id)
     if(!remove)lines.push(...follow(this.board.lines,lines,add,copy,this.height))
     this.selected=new Set(selected)
-    this.board.change({remove:copy?[]:lines,add})
+    this.board.edit({remove:copy?[]:lines,add})
   }
   preview(){
     if(this.frame)return
-    this.frame=requestAnimationFrame(()=>{this.frame=null;this.paint()})
+    this.frame=this.win.requestAnimationFrame(()=>{
+      this.frame=null
+      const a=this.active
+      const hiddenCount=a?.hidden?.size||0
+      const moving=a?.mode==='move'&&!a.duplicate
+      if(hiddenCount!==this.staticHiddenCount||moving!==this.staticMoving)this.paintStatic()
+      this.paintLive()
+    })
   }
   sample(e) {
     const rect=this.canvas.getBoundingClientRect()
     if(!rect.width||!rect.height)return
-    let p=this.world(clamp((e.clientX-rect.left)*1200/rect.width,0,1200),clamp((e.clientY-rect.top)*640/rect.height,0,640)).map(n=>clamp(Math.round(n),-LIMIT,LIMIT))
     const a=this.active
+    const freeInk=a.mode==='pen'||a.mode==='marker'
+    let p=this.world(clamp((e.clientX-rect.left)*this.viewW/rect.width,0,this.viewW),clamp((e.clientY-rect.top)*this.viewH/rect.height,0,this.viewH)).map(n=>clamp(freeInk?round1(n):Math.round(n),-LIMIT,LIMIT))
+    const pxScale=this.viewW/rect.width/this.zoom
     if(!a.start){
       a.start=p
+      if(!this.tablet&&!e.ctrlKey&&!e.metaKey&&(a.mode==='rect'||a.mode==='oval')){
+        const others=this.snapNodes()
+        const tol=6*pxScale
+        let bestX=tol,sx,bestY=tol,sy
+        for(const b of others){
+          for(const v of [b.left,b.right,b.cx]){const d=Math.abs(v-p[0]);if(d<bestX){bestX=d;sx=v}}
+          for(const v of [b.top,b.bottom,b.cy]){const d=Math.abs(v-p[1]);if(d<bestY){bestY=d;sy=v}}
+        }
+        if(sx!==undefined||sy!==undefined)a.start=[sx!==undefined?Math.round(sx):p[0],sy!==undefined?Math.round(sy):p[1]]
+      }
       if(a.mode==='select'||a.mode==='lasso'){
         const grab=!e.shiftKey&&!a.duplicate&&this.handleAt(p)
+        const resize=!grab&&!e.shiftKey&&!a.duplicate&&this.resizeHandleAt(p)
+        const port=!grab&&!resize&&!e.shiftKey&&!a.duplicate&&a.mode==='select'&&this.portAt(p)
         if(grab){
           Object.assign(a,grab,{mode:'handle',line:{...grab.info.line,id:uid()}})
           a.hidden.add(grab.info.line.id)
+        }else if(resize){
+          Object.assign(a,{mode:'resize',resizeHandle:resize.handle,origBox:resize.box,origLines:resize.lines})
+          for(const l of resize.lines)a.hidden.add(l.id)
+        }else if(port){
+          Object.assign(a,{mode:'arrow',quickPort:port,start:port.point})
+          a.line={id:uid(),color:colors[this.prefs.ink],width:this.prefs.width,marker:false,points:[]}
         }else if(!this.tablet&&e.shiftKey&&a.mode==='select'){
           const hit=this.hit(p,7)
           if(hit){
@@ -1760,22 +2997,27 @@ class Panel extends MarkdownRenderChild {
         }
       }
     }
-    if(a.mode==='toggle')return
+    if(a.mode==='toggle'||a.mode==='snapped')return
     if(!this.tablet&&e.shiftKey&&(shapes.includes(a.mode)||a.mode==='move'))p=constrain(a.mode,a.start,p)
-    if(a.mode==='move'&&a.end&&Math.hypot(p[0]-a.start[0],p[1]-a.start[1])*this.zoom*rect.width/1200<(a.touch?6:3))p=a.start
+    if(a.mode==='move'&&a.end&&Math.hypot(p[0]-a.start[0],p[1]-a.start[1])/pxScale<(a.touch?6:3))p=a.start
     if(a.pen&&e.pressure>0)a.contact=true
     if(a.end&&a.end[0]===p[0]&&a.end[1]===p[1])return
-    this.board.mirror?.publish(true)
     a.end=p
+    a.noSnap=!this.tablet&&(!!e.ctrlKey||!!e.metaKey)
+    if(a.mode==='resize'){
+      this.computeResize(a,p,!!e.shiftKey,!!e.altKey)
+      this.preview()
+      return
+    }
     if(a.mode==='handle'){
       const {info,handle}=a
       let {start,end}=info
-      a.changed=Math.hypot(p[0]-a.start[0],p[1]-a.start[1])*this.zoom*rect.width/1200>(a.touch?5:2)
+      a.changed=Math.hypot(p[0]-a.start[0],p[1]-a.start[1])/pxScale>(a.touch?5:2)
       if(a.changed&&handle==='mid'){
         const bend=p.map((n,k)=>n-(start[k]+end[k])/2)
         a.line.points=routed(start,end,info.route,info.heads,bend)
       }else if(a.changed){
-        const target=snap(this.board.lines,p,(this.tablet?20:13)*1200/rect.width/this.zoom)
+        const target=snap(this.board.lines,p,(this.tablet?20:13)*pxScale)
         const keys=(info.line.link||'_:_').split(':')
         if(handle==='start'){start=target.point;keys[0]=target.key}
         else {end=target.point;keys[1]=target.key}
@@ -1789,7 +3031,7 @@ class Panel extends MarkdownRenderChild {
     }
     if(a.mode==='text'){
       a.label??=this.findText(a.start)
-      if(a.label&&Math.hypot(p[0]-a.start[0],p[1]-a.start[1])*this.zoom*rect.width/1200>6){
+      if(a.label&&Math.hypot(p[0]-a.start[0],p[1]-a.start[1])/pxScale>6){
         this.selected=new Set([a.label.id])
         a.mode='move'
         this.preview()
@@ -1807,13 +3049,13 @@ class Panel extends MarkdownRenderChild {
     if(a.mode==='cut'){
       a.path??=[]
       a.path.push(p)
-      a.radius=this.board.plugin.eraserRadius*1200/rect.width/this.zoom
+      a.radius=this.board.plugin.eraserRadius*pxScale
       this.preview()
       return
     }
     if(a.mode==='erase'){
       const count=a.hidden.size
-      const r=12*1200/rect.width/this.zoom
+      const r=12*pxScale
       const [x,y]=a.previous||p
       const n=clamp(Math.ceil(Math.hypot(p[0]-x,p[1]-y)/r),1,160)
       for(let i=1;i<=n;i++){
@@ -1825,49 +3067,81 @@ class Panel extends MarkdownRenderChild {
       return
     }
     if(a.mode==='connect'||paths.includes(a.mode)){
-      const radius=(this.tablet?20:13)*1200/rect.width/this.zoom
-      const from=snap(this.board.lines,a.start,radius),to=snap(this.board.lines,p,radius)
+      const radius=(this.tablet?20:13)*pxScale
+      const from=a.quickPort?{point:a.quickPort.point,key:a.quickPort.key}:a.noSnap?{point:a.start,key:'_'}:snap(this.board.lines,a.start,radius)
+      let targetP=p
+      a.guides=[];a.snapPorts=[]
+      const to=a.noSnap?{point:targetP,key:'_'}:snap(this.board.lines,targetP,radius)
+      if(to.key==='_'&&!a.noSnap&&!e.shiftKey&&(a.mode==='connect'||(this.prefs.route||'direct')==='direct')){
+        const dx=targetP[0]-from.point[0],dy=targetP[1]-from.point[1]
+        if(Math.hypot(dx,dy)>24){
+          if(Math.abs(dy)<=Math.abs(dx)*0.07){to.point=[targetP[0],from.point[1]];a.guides[1]=from.point[1]}
+          else if(Math.abs(dx)<=Math.abs(dy)*0.07){to.point=[from.point[0],targetP[1]];a.guides[0]=from.point[0]}
+        }
+      }
+      if(from.key!=='_')a.snapPorts.push(from.point)
+      if(to.key!=='_')a.snapPorts.push(to.point)
       a.line.link=from.key+':'+to.key
       if(a.line.link==='_:_'&&a.mode!=='connect')delete a.line.link
       a.line.points=a.mode==='connect'?geometry('arrow',from.point,to.point,this.height):
-        routed(from.point,to.point,this.prefs.route||'direct',this.prefs.heads??(a.mode==='arrow'?'end':'none'))
+        routed(from.point,to.point,this.prefs.route||'direct',a.quickPort?'end':this.prefs.heads??(a.mode==='arrow'?'end':'none'))
       this.preview()
       return
     }
     if(shapes.includes(a.mode)){
-      a.line.points=geometry(a.mode,a.start,p,this.height)
+      const endP=this.tablet?p:this.snapShapeCreate(a,p,!!e.shiftKey,a.noSnap)
+      a.line.points=geometry(a.mode,a.start,endP,this.height)
       this.preview()
       return
     }
-    const points=a.line.points,last=points[points.length-1]
+    const points=a.line.points
     points.push(p)
     if(this.board.plugin.options.pressure&&a.mode==='pen'&&a.pen){
       a.line.widths??=[]
       if(e.pressure>0){
+        const pressure=clamp(e.pressure,0,1)
         // Smooth pressure, not the pointer location, to avoid pen-tip lag.
-        a.pressure=this.tablet&&a.pressure!=null ? .6*e.pressure+.4*a.pressure:e.pressure
+        a.pressure=this.tablet&&a.pressure!=null ? .55*pressure+.45*a.pressure:pressure
       }
       a.line.widths.push(a.pressure?Math.max(1,Math.round(a.line.width*(.3+1.5*a.pressure))):a.line.widths.at(-1)||a.line.width)
     }
-    if(a.line.marker||a.line.dash)this.preview()
-    else this.stroke(a.line,[last||p,p])
-    // Straighten a mostly straight gesture after holding still.
+    if(points.length>200)this.preview()
+    else this.paintLive()
+    // Hold-to-shape: snap a mostly straight line, arrow, rectangle or oval after holding still.
     if(a.anchor&&Math.hypot(p[0]-a.anchor[0],p[1]-a.anchor[1])<5)return
     a.anchor=p
-    clearTimeout(a.timer)
-    const distance=Math.hypot(p[0]-a.start[0],p[1]-a.start[1])
-    if(this.board.plugin.options.straighten&&distance>45)a.timer=setTimeout(()=>{
-      if(this.active!==a||points.some(pt=>!near(pt,{points:[a.start,a.end],width:0},Math.max(10,distance*.1))))return
-      delete a.line.widths; a.mode='line'
-      a.line.points=[a.start,a.end]
-      this.paint()
-    },480)
+    this.win.clearTimeout(a.timer)
+    const box=bounds([{points}])
+    const span=Math.max(box.right-box.left,box.bottom-box.top)
+    if(this.board.plugin.options.straighten&&span>35)a.timer=this.win.setTimeout(()=>{
+      if(this.active!==a)return
+      const shaped=recognize(points,this.height)
+      if(shaped===points)return
+      delete a.line.widths; a.mode='snapped'
+      a.line.points=shaped
+      this.paintLive()
+      if(this.tablet)this.showToast(tr('已转为标准图形','Snapped to shape'))
+    },460)
   }
   finish() {
     const a=this.active
     if(!a)return
-    clearTimeout(a.timer)
+    this.win.clearTimeout(a.timer)
     this.active=null
+    this.releaseActive?.(a)
+    if(a.mode==='resize'){
+      if(a.previewLines?.length&&!this.board.waiting){
+        if(a.previewLines.some(l=>!l.points.every(validPoint)))new Notice(t('坐标超出画板'))
+        else{
+          const remove=[...a.origLines,...follow(this.board.lines,a.origLines,a.previewLines,false,this.height,true)]
+          this.selected=new Set(a.previewLines.map(l=>l.id))
+          this.board.edit({remove,add:a.previewLines})
+          return
+        }
+      }
+      this.draw()
+      return
+    }
     if(a.mode==='handle'){
       if(a.changed)this.replaceRoute(a.info.line,a.line)
       this.draw()
@@ -1887,17 +3161,28 @@ class Panel extends MarkdownRenderChild {
       return
     }
     if(a.mode==='move'){
-      if(!a.label&&a.end[0]===a.start[0]&&a.end[1]===a.start[1]&&units(this.selection()).length>1){
+      if(!a.label&&a.end[0]===a.start[0]&&a.end[1]===a.start[1]){
         const hit=this.hit(a.start,a.touch?12:7)
-        this.selected=new Set(hit?[hit.id]:[])
-      }else this.transform(a.end[0]-a.start[0],a.end[1]-a.start[1],a.duplicate)
+        const now=Date.now()
+        if(this.tablet&&a.pen&&hit&&this.lastTap?.id===hit.id&&now-this.lastTap.at<380&&(hit.text||ports(hit).length===4)){
+          this.lastTap=null
+          this.selected.clear()
+          this.editText(a.start.map(Math.round),hit.text?null:hit)
+          return
+        }
+        if(this.tablet&&a.pen)this.lastTap=hit?{id:hit.id,at:now}:null
+        if(units(this.selection()).length>1)this.selected=new Set(hit?[hit.id]:[])
+      }else {
+        this.lastTap=null
+        this.transform(a.end[0]-a.start[0]+(a.snap?.[0]||0),a.end[1]-a.start[1]+(a.snap?.[1]||0),a.duplicate)
+      }
       if(a.label)this.selected.clear()
       this.draw()
       return
     }
     const resumeInk=()=>{
       const p=this.prefs
-      if(this.tablet&&a.pen&&p.mode===a.mode&&this.board.plugin.options.autoResume!==false){
+      if(this.tablet&&a.pen&&p.mode===a.mode&&this.board.plugin.options.autoResume===true){
         p.mode=this.shapePage?p.lastShape||'line':p.lastInk||'pen'
       }
     }
@@ -1909,13 +3194,14 @@ class Panel extends MarkdownRenderChild {
         const pieces=cut(line,a.path,a.radius,box)
         if(pieces){remove.push(line);add.push(...pieces)}
       }
-      if(remove.length){resumeInk();this.board.change({remove,add})}
+      if(remove.length){resumeInk();this.board.edit({remove,add})}
       else this.draw()
       return
     }
     if((shapes.includes(a.mode)||a.mode==='connect')&&
       (a.start[0]===a.end[0]&&a.start[1]===a.end[1]||
        a.line.link&&a.line.link!=='_:_'&&new Set(a.line.link.split(':')).size===1)){
+      if(a.quickPort){this.selected=new Set([a.quickPort.line.id])}
       this.draw()
       return
     }
@@ -1926,28 +3212,52 @@ class Panel extends MarkdownRenderChild {
     if(a.line.points.length===1)a.line.points.push(a.line.points[0])
     const add=a.line.points.length?[a.line]:[]
     if(a.mode==='erase'&&remove.length)resumeInk()
-    if(remove.length||add.length)this.board.change({add,remove},true,this.tablet&&a.pen&&a.startedAsInk)
-    else this.draw()
+    const penInk=this.tablet&&a.pen&&a.startedAsInk
+    if(penInk&&this.board.mirror&&add.length){
+      this.win.clearTimeout(this.inkPause)
+      this.inkPause=this.win.setTimeout(()=>{
+        this.inkPause=null
+        if(!this.active)this.board.refreshViews()
+      },350)
+    }
+    if(remove.length||add.length){
+      this.board.edit({add,remove},true,penInk)
+      if(this.inkPause&&add.length&&!remove.length)this.commitLiveStroke(add)
+    }else this.draw()
+  }
+  commitLiveStroke(lines){
+    const viewport={left:this.x,top:this.y,right:this.x+this.viewW/this.zoom,bottom:this.y+this.viewH/this.zoom}
+    const c=this.ctx
+    c.setTransform(this.scaleX,0,0,this.scaleY,0,0)
+    c.scale(this.zoom,this.zoom)
+    c.translate(-this.x,-this.y)
+    for(const line of lines)if(this.visibleStroke(line,viewport))this.stroke(line,line.points,c)
+    if(this.inkLayer&&this.inkLayer.x===this.x&&this.inkLayer.y===this.y&&this.inkLayer.zoom===this.zoom){
+      for(const line of lines)if(this.visibleStroke(line,viewport))this.stroke(line,line.points,this.inkLayer.ctx)
+      this.inkLayer.lines=this.board.lines
+    }
+    this.paintLive()
   }
   stroke(line,points=line.points,c=this.ctx) {
+    const color=line.marker?line.color:displayColor(line.color,this.dark)
     if(line.text){
       const [x,y]=line.points[0]
       c.save()
       c.font=line.size+'px sans-serif'
-      c.fillStyle=line.color
+      c.fillStyle=color
       c.textBaseline='alphabetic'
       line.text.split('\n').forEach((text,i)=>c.fillText(text,x,y+line.size+i*Math.round(line.size*1.35)))
       c.restore()
       return
     }
-    c.strokeStyle=line.color
+    c.strokeStyle=color
     c.globalAlpha=line.marker ? .42 : 1
     c.lineWidth=line.width
     c.lineCap=c.lineJoin='round'
     if(points.length===1||points.length===2&&points[0][0]===points[1][0]&&points[0][1]===points[1][1]){
       const width=line.widths?.at(-1)??line.width
       c.save()
-      c.fillStyle=line.color
+      c.fillStyle=color
       c.beginPath()
       c.arc(...points[0],width/2,0,2*Math.PI)
       c.fill()
@@ -1956,15 +3266,68 @@ class Panel extends MarkdownRenderChild {
       return
     }
     if(line.widths){
-      for(let i=1;i<points.length;i++){
-        c.lineWidth=line.widths[points===line.points?i:line.widths.length-1]
-        c.beginPath();c.moveTo(...points[i-1]);c.lineTo(...points[i]);c.stroke()
+      const n=points.length,w=line.widths
+      const seg=(p0,p1,p2,w0,w1)=>{
+        const steps=Math.min(8,Math.max(1,Math.ceil(Math.abs(w1-w0)*2)))
+        if(steps===1){
+          c.lineWidth=(w0+w1)/2
+          c.beginPath();c.moveTo(p0[0],p0[1]);c.quadraticCurveTo(p1[0],p1[1],p2[0],p2[1]);c.stroke()
+          return
+        }
+        let px=p0[0],py=p0[1]
+        for(let s=1;s<=steps;s++){
+          const t=s/steps,mt=1-t
+          const nx=mt*mt*p0[0]+2*mt*t*p1[0]+t*t*p2[0]
+          const ny=mt*mt*p0[1]+2*mt*t*p1[1]+t*t*p2[1]
+          c.lineWidth=w0+(w1-w0)*((s-.5)/steps)
+          c.beginPath();c.moveTo(px,py);c.lineTo(nx,ny);c.stroke()
+          px=nx;py=ny
+        }
       }
+      if(n===2){
+        seg(points[0],midPoint(points[0],points[1]),points[1],w[0]??line.width,w[1]??w[0]??line.width)
+      }else{
+        let start=points[0],sw=w[0]??line.width
+        for(let i=1;i<n-1;i++){
+          const end=midPoint(points[i],points[i+1])
+          const ew=((w[i]??line.width)+(w[i+1]??w[i]??line.width))/2
+          seg(start,points[i],end,sw,ew)
+          start=end;sw=ew
+        }
+        seg(start,points[n-1],points[n-1],sw,w[n-1]??sw)
+      }
+      c.globalAlpha=1
       return
     }
     if(line.dash)c.setLineDash(dashPatterns[line.dash])
     c.beginPath()
-    for(const [x,y] of points)c.lineTo(x,y)
+    const rounded=line.rx&&isRectShape(line)
+    const curved=!rounded&&points.length>=3&&!line.dash&&!line.link&&!ports(line).length&&!routeInfo(line)
+    if(rounded){
+      const b=bounds([line]),rw=b.right-b.left,rh=b.bottom-b.top,r=Math.min(line.rx,rw/2,rh/2)
+      if(c.roundRect)c.roundRect(b.left,b.top,rw,rh,r)
+      else{
+        c.moveTo(b.left+r,b.top);c.arcTo(b.right,b.top,b.right,b.bottom,r)
+        c.arcTo(b.right,b.bottom,b.left,b.bottom,r);c.arcTo(b.left,b.bottom,b.left,b.top,r);c.arcTo(b.left,b.top,b.right,b.top,r);c.closePath()
+      }
+    }else if(curved){
+      c.moveTo(points[0][0],points[0][1])
+      for(let i=1;i<points.length-1;i++){
+        const m=midPoint(points[i],points[i+1])
+        c.quadraticCurveTo(points[i][0],points[i][1],m[0],m[1])
+      }
+      const last=points[points.length-1]
+      c.lineTo(last[0],last[1])
+    }else{
+      for(const [x,y] of points)c.lineTo(x,y)
+    }
+    if(line.fill){
+      c.save()
+      c.fillStyle=displayFill(line.fill,this.dark)
+      c.globalAlpha=.85
+      c.fill()
+      c.restore()
+    }
     c.stroke()
     if(line.dash)c.setLineDash([])
     c.globalAlpha=1
@@ -1972,7 +3335,7 @@ class Panel extends MarkdownRenderChild {
   // Keep one viewport-sized layer while writing. Committed objects are
   // immutable, so an unchanged prefix can stay rasterized across pen lifts.
   cachedInk(content,viewport){
-    if(!this.inkLayer){
+    if(!this.inkLayer||this.inkLayer.ctx.canvas.width!==this.canvas.width||this.inkLayer.ctx.canvas.height!==this.canvas.height){
       const layer=this.canvas.ownerDocument.createElement('canvas')
       layer.width=this.canvas.width
       layer.height=this.canvas.height
@@ -1982,13 +3345,13 @@ class Panel extends MarkdownRenderChild {
     }
     const cache=this.inkLayer,{ctx,lines}=cache
     let start=0
-    if(cache.x===this.x&&cache.y===this.y&&cache.zoom===this.zoom&&
+    if(cache.x===this.x&&cache.y===this.y&&cache.zoom===this.zoom&&cache.viewW===this.viewW&&cache.viewH===this.viewH&&cache.dark===this.dark&&
       lines&&lines.length<=content.length&&lines.every((line,i)=>line===content[i])){
       start=lines.length
     }
     if(!start){
-      ctx.setTransform(2,0,0,2,0,0)
-      ctx.clearRect(0,0,1200,640)
+      ctx.setTransform(this.scaleX,0,0,this.scaleY,0,0)
+      ctx.clearRect(0,0,this.viewW,this.viewH)
       ctx.scale(this.zoom,this.zoom)
       ctx.translate(-this.x,-this.y)
     }
@@ -1996,82 +3359,175 @@ class Panel extends MarkdownRenderChild {
       const line=content[i]
       if(this.visibleStroke(line,viewport))this.stroke(line,line.points,ctx)
     }
-    Object.assign(cache,{x:this.x,y:this.y,zoom:this.zoom,lines:content})
-    this.ctx.drawImage(ctx.canvas,0,0,1200,640)
+    Object.assign(cache,{x:this.x,y:this.y,zoom:this.zoom,viewW:this.viewW,viewH:this.viewH,dark:this.dark,lines:content})
+    this.ctx.drawImage(ctx.canvas,0,0,this.viewW,this.viewH)
     return true
   }
   visibleStroke(line,viewport){
     return line.text||overlaps(strokeBounds(line),viewport,(line.widths?16:line.width/2)+1/this.zoom)
   }
-  paint(){
+  paintStatic(){
     const c=this.ctx,a=this.active
-    const mirror=this.board.mirror
     const content=this.board.lines
     this.height=640
-    c.setTransform(2,0,0,2,0,0)
-    c.clearRect(0,0,1200,640)
+    c.setTransform(this.scaleX,0,0,this.scaleY,0,0)
+    c.clearRect(0,0,this.viewW,this.viewH)
     if(!this.editing){
       const {x,y,width,height}=extent(content)
-      this.zoom=Math.min(1200/width,640/height)
-      this.x=x+(width-1200/this.zoom)/2
-      this.y=y+(height-640/this.zoom)/2
+      this.zoom=Math.min(this.viewW/width,this.viewH/height)
+      this.x=x+(width-this.viewW/this.zoom)/2
+      this.y=y+(height-this.viewH/this.zoom)/2
     }
+    this.dark=isDarkCanvas(this)
     this.zoomBtn.textContent=this.zoom<.005?'<1%':Math.round(this.zoom*100)+'%'
-    paintPaper(c,this.paper,this.x,this.y,this.zoom)
-    const viewport={left:this.x,top:this.y,right:this.x+1200/this.zoom,bottom:this.y+640/this.zoom}
-    const cached=this.editing&&inkTool(this.prefs.mode)&&!a?.hidden.size&&content.length>=32&&this.cachedInk(content,viewport)
+    paintPaper(c,this.paper,this.x,this.y,this.zoom,this.viewW,this.viewH,this.dark)
+    const viewport={left:this.x,top:this.y,right:this.x+this.viewW/this.zoom,bottom:this.y+this.viewH/this.zoom}
+    const moving=a?.mode==='move'&&!a.duplicate
+    this.staticHiddenCount=a?.hidden?.size||0
+    this.staticMoving=moving
+    const cached=this.editing&&inkTool(this.prefs.mode)&&!this.staticHiddenCount&&!moving&&!this.editingTextId&&content.length>=24&&this.cachedInk(content,viewport)
     if(!this.editing)this.inkLayer=null
     c.scale(this.zoom,this.zoom)
     c.translate(-this.x,-this.y)
-    const selecting=a?.mode==='move'||['select','lasso'].includes(this.prefs.mode)
-    const lines=selecting?this.selection():[]
-    const [dx,dy]=a?.mode==='move'?offset(lines,a.end[0]-a.start[0],a.end[1]-a.start[1],this.height):[0,0]
     if(!cached)for(const line of content){
-      if(a?.hidden.has(line.id))continue
-      if(selecting&&this.selected.has(line.id)){
-        if(a?.duplicate)this.stroke(line)
-        c.save();c.translate(dx,dy);this.stroke(line);c.restore()
-      }else if(!this.editing||this.visibleStroke(line,viewport))this.stroke(line)
+      if(a?.hidden.has(line.id)||line.id===this.editingTextId)continue
+      if(moving&&this.selected.has(line.id))continue
+      if(!this.editing||this.visibleStroke(line,viewport))this.stroke(line,line.points,c)
     }
+  }
+  paintLive(){
+    const c=this.liveCtx,a=this.active
+    if(!c)return
+    const mirror=this.board.mirror
+    c.setTransform(this.scaleX,0,0,this.scaleY,0,0)
+    c.clearRect(0,0,this.viewW,this.viewH)
+    if(!this.editing&&!mirror?.draft?.length)return
+    c.scale(this.zoom,this.zoom)
+    c.translate(-this.x,-this.y)
+    const selecting=a?.mode==='move'||a?.mode==='resize'||['select','lasso'].includes(this.prefs.mode)
+    const lines=selecting?this.selection():[]
+    const [dx,dy]=a?.mode==='move'?offset(lines,a.end[0]-a.start[0]+(a.snap?.[0]||0),a.end[1]-a.start[1]+(a.snap?.[1]||0),this.height):[0,0]
+    if(a?.mode==='move'){
+      c.save();c.translate(dx,dy)
+      for(const line of lines)this.stroke(line,line.points,c)
+      c.restore()
+    }
+    if(a?.mode==='resize'&&a.previewLines){
+      for(const line of a.previewLines)this.stroke(line,line.points,c)
+    }
+    const scale=this.pixelScale()
     if(a?.guides){
       c.save();c.lineWidth=1.5/this.zoom;c.strokeStyle='#d6439d';c.setLineDash([7/this.zoom,4/this.zoom])
       a.guides.forEach((v,k)=>{
         c.beginPath();c.moveTo(k?this.x:v,k?v:this.y)
-        c.lineTo(k?this.x+1200/this.zoom:v,k?v:this.y+640/this.zoom);c.stroke()
+        c.lineTo(k?this.x+this.viewW/this.zoom:v,k?v:this.y+this.viewH/this.zoom);c.stroke()
       })
       c.restore()
     }
-    if(mirror?.draft)for(const line of mirror.draft)this.stroke(line)
-    if(this.editing&&(this.prefs.mode==='connect'||paths.includes(this.prefs.mode)||a?.mode==='handle'&&a.handle!=='mid')){
+    if(a?.gapGuides?.length){
+      c.save()
+      c.strokeStyle='#e11d74';c.fillStyle='#e11d74';c.lineWidth=1.4*scale
+      c.font=(11*scale)+'px system-ui,sans-serif';c.textAlign='center';c.textBaseline='middle'
+      const tick=5*scale
+      for(const g of a.gapGuides){
+        const mid=(g.from+g.to)/2
+        c.beginPath()
+        if(g.axis===0){
+          c.moveTo(g.from,g.cross);c.lineTo(g.to,g.cross)
+          c.moveTo(g.from,g.cross-tick);c.lineTo(g.from,g.cross+tick)
+          c.moveTo(g.to,g.cross-tick);c.lineTo(g.to,g.cross+tick)
+        }else{
+          c.moveTo(g.cross,g.from);c.lineTo(g.cross,g.to)
+          c.moveTo(g.cross-tick,g.from);c.lineTo(g.cross+tick,g.from)
+          c.moveTo(g.cross-tick,g.to);c.lineTo(g.cross+tick,g.to)
+        }
+        c.stroke()
+        const label=String(g.gap)
+        const tw=c.measureText(label).width+8*scale,th=15*scale
+        const lx=g.axis===0?mid:g.cross,ly=g.axis===0?g.cross-12*scale:mid
+        c.fillStyle='#e11d74'
+        c.beginPath();c.roundRect?.(lx-tw/2,ly-th/2,tw,th,4*scale)??c.rect(lx-tw/2,ly-th/2,tw,th);c.fill()
+        c.fillStyle='white';c.fillText(label,lx,ly)
+      }
+      c.restore()
+    }
+    if(a?.sizeGuides?.length){
+      c.save()
+      c.strokeStyle='#0d9488';c.lineWidth=1.5*scale
+      c.font=(11*scale)+'px system-ui,sans-serif';c.textAlign='center';c.textBaseline='middle'
+      const tick=4*scale,off=10*scale
+      for(const sg of a.sizeGuides){
+        for(const b of [sg.ref,sg.cur]){
+          c.beginPath()
+          if(sg.axis===0){
+            const y=b.bottom+off
+            c.moveTo(b.left,y);c.lineTo(b.right,y)
+            c.moveTo(b.left,y-tick);c.lineTo(b.left,y+tick)
+            c.moveTo(b.right,y-tick);c.lineTo(b.right,y+tick)
+          }else{
+            const x=b.right+off
+            c.moveTo(x,b.top);c.lineTo(x,b.bottom)
+            c.moveTo(x-tick,b.top);c.lineTo(x+tick,b.top)
+            c.moveTo(x-tick,b.bottom);c.lineTo(x+tick,b.bottom)
+          }
+          c.stroke()
+        }
+        const label='= '+sg.size
+        const tw=c.measureText(label).width+8*scale,th=15*scale
+        const b=sg.cur
+        const lx=sg.axis===0?(b.left+b.right)/2:b.right+off+tw/2+4*scale
+        const ly=sg.axis===0?b.bottom+off+11*scale:(b.top+b.bottom)/2
+        c.fillStyle='#0d9488'
+        c.beginPath();c.roundRect?.(lx-tw/2,ly-th/2,tw,th,4*scale)??c.rect(lx-tw/2,ly-th/2,tw,th);c.fill()
+        c.fillStyle='white';c.fillText(label,lx,ly)
+      }
+      c.restore()
+    }
+    if(mirror?.draft)for(const line of mirror.draft)this.stroke(line,line.points,c)
+    if(this.editing&&(this.prefs.mode==='connect'||paths.includes(this.prefs.mode)||a?.mode==='arrow'||a?.mode==='handle'&&a.handle!=='mid')){
       c.save()
       c.fillStyle='#3170df'
       for(const line of this.board.lines)for(const pt of ports(line)){
         c.beginPath();c.arc(...pt,6,0,2*Math.PI);c.fill()
       }
+      if(a?.snapPorts?.length){
+        for(const pt of a.snapPorts){
+          c.beginPath();c.fillStyle='#2563eb33';c.arc(pt[0],pt[1],12*scale,0,2*Math.PI);c.fill()
+          c.beginPath();c.fillStyle='#2563eb';c.strokeStyle='white';c.lineWidth=2*scale;c.arc(pt[0],pt[1],6.5*scale,0,2*Math.PI);c.fill();c.stroke()
+        }
+      }
+      c.restore()
+    }else if(!this.tablet&&this.editing&&this.prefs.mode==='select'&&!a&&this.hoverNode){
+      c.save()
+      ports(this.hoverNode).forEach((pt,idx)=>{
+        const hot=this.hoverPort?.line===this.hoverNode&&this.hoverPort.index===idx
+        c.beginPath()
+        c.fillStyle=hot?'#2563eb':'#3b82f6cc'
+        c.strokeStyle='white'
+        c.lineWidth=1.8*scale
+        c.arc(pt[0],pt[1],(hot?6.5:4.8)*scale,0,2*Math.PI)
+        c.fill();c.stroke()
+      })
       c.restore()
     }
     if(a?.loop){
       c.save();c.setLineDash([8,5])
-      this.stroke({points:[...a.loop,a.loop[0]],width:2,color:'#336edf'})
-      c.restore()
-    }
-    if(a?.path){
-      c.save();c.globalCompositeOperation='destination-out'
-      this.stroke({points:[a.path[0],...a.path],color:'#000',width:2*a.radius})
+      this.stroke({points:[...a.loop,a.loop[0]],width:2,color:'#336edf'},undefined,c)
       c.restore()
     }
     if(a?.path){
       c.save()
-      c.lineWidth=1.5*1200/this.canvas.getBoundingClientRect().width/this.zoom
+      this.stroke({points:[a.path[0],...a.path],color:this.dark?'#1e232cd8':'#ffffffd8',width:2*a.radius},undefined,c)
+      c.lineWidth=1.5*this.pixelScale()
       c.strokeStyle='#3976d4'
       c.fillStyle='#3976d418'
       c.beginPath();c.arc(...a.end,a.radius,0,Math.PI*2);c.fill();c.stroke()
       c.restore()
     }
-    if(a?.line.points.length)this.stroke(a.line)
+    if(a?.line.points.length)this.stroke(a.line,a.line.points,c)
     const selected=a?.mode==='handle'?routeInfo(a.line):this.selectedRoute()
     if(selected&&this.editing){
-      const scale=1200/(this.canvas.getBoundingClientRect().width||1200)/this.zoom
+      const scale=this.pixelScale()
       c.save()
       c.translate(dx,dy)
       c.lineWidth=1.8*scale
@@ -2090,37 +3546,294 @@ class Panel extends MarkdownRenderChild {
       }
       c.restore()
     }else if(lines.length||a?.mode==='select'){
-      const box=lines.length?bounds(lines):bounds([{points:[a.start,a.end]}])
+      const box=a?.mode==='resize'&&a.newBox?a.newBox:lines.length?bounds(lines):bounds([{points:[a.start,a.end]}])
       const pad=lines.length?10:0
       c.save()
       c.translate(dx,dy)
-      c.setLineDash([9,6])
-      c.lineWidth=2
+      if(a?.mode==='select')c.setLineDash([8*scale,5*scale])
+      c.lineWidth=1.6*scale
       c.strokeStyle='#336edf'
-      c.fillStyle='#336edf12'
+      c.fillStyle=a?.mode==='select'?'#336edf14':'#336edf08'
       const args=[box.left-pad,box.top-pad,box.right-box.left+2*pad,box.bottom-box.top+2*pad]
       c.fillRect(...args);c.strokeRect(...args)
+      if(lines.length&&a?.mode!=='select'){
+        c.setLineDash([])
+        c.fillStyle='white'
+        c.strokeStyle='#2563eb'
+        c.lineWidth=(this.tablet?2:1.6)*scale
+        const hs=(this.tablet?6.5:4.4)*scale
+        for(const [,hx,hy] of this.resizeHandles(box)){
+          c.beginPath()
+          if(this.tablet)c.arc(hx,hy,hs,0,2*Math.PI)
+          else c.rect(hx-hs,hy-hs,hs*2,hs*2)
+          c.fill();c.stroke()
+        }
+      }
       c.restore()
     }
+    if(this.penHover&&this.editing&&!a){
+      const p=this.prefs,hx=this.penHover.x,hy=this.penHover.y
+      c.save()
+      if(p.mode==='cut'||p.mode==='erase'){
+        const r=(p.mode==='cut'?this.board.plugin.eraserRadius:12)*scale
+        c.strokeStyle='#3976d4';c.fillStyle='#3976d414';c.lineWidth=1.4*scale
+        c.setLineDash([4*scale,3*scale])
+        c.beginPath();c.arc(hx,hy,r,0,2*Math.PI);c.fill();c.stroke()
+      }else if(p.mode==='pen'||p.mode==='marker'){
+        const isMarker=p.mode==='marker'
+        const w=this.tablet&&isMarker?(p.markerWidth??this.board.plugin.options.width):p.width
+        const r=Math.max(2.5*scale,(isMarker?w*3.5:w/2))
+        c.fillStyle=isMarker?markers[p.marker]:displayColor(colors[p.ink],this.dark)
+        c.globalAlpha=isMarker?.35:.65
+        c.beginPath();c.arc(hx,hy,r,0,2*Math.PI);c.fill()
+        c.globalAlpha=.85;c.strokeStyle=this.dark?'#ffffffaa':'#0f172a55';c.lineWidth=1.2*scale
+        c.stroke()
+      }else{
+        c.strokeStyle='#2563eb';c.lineWidth=1.4*scale
+        c.beginPath();c.arc(hx,hy,4*scale,0,2*Math.PI);c.stroke()
+      }
+      c.restore()
+    }
+  }
+  showToast(text){
+    if(!this.toastEl)return
+    this.win.clearTimeout(this.toastTimer)
+    this.toastEl.textContent=text
+    this.toastEl.hidden=false
+    this.toastTimer=this.win.setTimeout(()=>{if(this.toastEl)this.toastEl.hidden=true},1100)
+  }
+  paintMinimap(){
+    if(!this.minimap||!this.minimapCtx)return
+    const content=this.board.lines
+    const rect=this.viewport.getBoundingClientRect()
+    const show=this.editing&&!this.tablet&&!this.board.diagnostic&&this.minimapEnabled&&content.length>0&&(rect.width||0)>=640
+    this.minimap.hidden=!show
+    if(!show){this.minimapGeom=null;return}
+    const c=this.minimapCtx,mw=160,mh=96,dpr=2
+    c.setTransform(dpr,0,0,dpr,0,0)
+    c.clearRect(0,0,mw,mh)
+    const ext=extent(content)
+    const vpL=this.x,vpT=this.y,vpW=this.viewW/this.zoom,vpH=this.viewH/this.zoom
+    const pad=48
+    const left=Math.min(ext.x,vpL)-pad,top=Math.min(ext.y,vpT)-pad
+    const right=Math.max(ext.x+ext.width,vpL+vpW)+pad,bottom=Math.max(ext.y+ext.height,vpT+vpH)+pad
+    const ww=Math.max(1,right-left),wh=Math.max(1,bottom-top)
+    const scale=Math.min((mw-12)/ww,(mh-12)/wh)
+    const ox=(mw-ww*scale)/2,oy=(mh-wh*scale)/2
+    this.minimapGeom={left,top,scale,ox,oy,mw,mh}
+    const tx=x=>ox+(x-left)*scale,ty=y=>oy+(y-top)*scale
+    c.lineCap=c.lineJoin='round'
+    for(const l of content){
+      if(l.text){
+        const b=bounds([l])
+        c.fillStyle=displayColor(l.color,this.dark)
+        c.globalAlpha=.75
+        c.fillRect(tx(b.left),ty(b.top),Math.max(3,(b.right-b.left)*scale),Math.max(2,(b.bottom-b.top)*scale))
+        c.globalAlpha=1
+        continue
+      }
+      c.beginPath()
+      for(let i=0;i<l.points.length;i++){
+        const [x,y]=l.points[i]
+        if(i===0)c.moveTo(tx(x),ty(y));else c.lineTo(tx(x),ty(y))
+      }
+      if(l.fill){
+        c.fillStyle=displayFill(l.fill,this.dark)
+        c.globalAlpha=.85;c.fill();c.globalAlpha=1
+      }
+      c.strokeStyle=l.marker?l.color:displayColor(l.color,this.dark)
+      c.globalAlpha=l.marker?.42:.9
+      c.lineWidth=Math.max(1,Math.min(3,l.width*scale*1.5))
+      c.stroke()
+      c.globalAlpha=1
+    }
+    const vx=tx(vpL),vy=ty(vpT),vw=Math.max(6,vpW*scale),vh=Math.max(6,vpH*scale)
+    c.fillStyle=this.dark?'#60a5fa28':'#2563eb20'
+    c.strokeStyle=this.dark?'#60a5fa':'#2563eb'
+    c.lineWidth=1.4
+    c.fillRect(vx,vy,vw,vh);c.strokeRect(vx,vy,vw,vh)
+  }
+  renderExportCanvas({bg='light',scale=2,paper=false}={}){
+    const lines=this.board.lines
+    const b=lines.length?bounds(lines):{left:0,top:0,right:1200,bottom:640}
+    const pad=32
+    const x=lines.length?Math.floor(b.left-pad):0,y=lines.length?Math.floor(b.top-pad):0
+    const w=Math.max(320,(lines.length?Math.ceil(b.right+pad):1200)-x)
+    const h=Math.max(200,(lines.length?Math.ceil(b.bottom+pad):640)-y)
+    const maxDim=4800
+    const effScale=Math.min(scale,maxDim/Math.max(w,h))
+    const cw=Math.max(1,Math.round(w*effScale)),ch=Math.max(1,Math.round(h*effScale))
+    const out=this.root.ownerDocument.createElement('canvas')
+    out.width=cw;out.height=ch
+    const ctx=out.getContext('2d')
+    const isDark=bg==='dark'
+    if(bg==='light'||bg==='dark'){
+      ctx.fillStyle=isDark?'#1e232c':'#ffffff'
+      ctx.fillRect(0,0,cw,ch)
+    }
+    ctx.save()
+    ctx.scale(cw/w,ch/h)
+    if(paper&&bg!=='transparent')paintPaper(ctx,this.paper,x,y,1,w,h,isDark)
+    ctx.translate(-x,-y)
+    const prevDark=this.dark
+    this.dark=isDark
+    try{for(const line of lines)this.stroke(line,line.points,ctx)}
+    finally{this.dark=prevDark}
+    ctx.restore()
+    return {canvas:out,width:cw,height:ch}
+  }
+  exportBoard(){
+    if(this.exportDialog||!this.board.ready)return
+    const doc=this.root.ownerDocument
+    const d=this.exportDialog=doc.body.createEl('dialog',{cls:'ii-dialog ii-export'})
+    d.onclose=()=>{this.exportDialog=null;d.remove();if(this.editing&&!this.tablet&&this.root.isConnected)this.canvas.focus({preventScroll:true})}
+    d.createEl('h3').textContent=tr('导出或复制画板','Export or copy board')
+    const previewWrap=d.createDiv({cls:'ii-export-preview'})
+    const preview=previewWrap.createEl('canvas')
+    const meta=d.createEl('small',{cls:'ii-export-meta'})
+    const opts=d.createDiv({cls:'ii-export-opts'})
+    const bgSelect=opts.createEl('select',{cls:'ii-choice',attr:{'aria-label':tr('导出背景','Export background')}})
+    for(const [val,cn,en] of [['light','浅色背景','Light background'],['dark','深色背景','Dark background'],['transparent','透明背景','Transparent']])bgSelect.createEl('option',{attr:{value:val}}).textContent=tr(cn,en)
+    bgSelect.value=this.dark?'dark':'light'
+    const scaleSelect=opts.createEl('select',{cls:'ii-choice',attr:{'aria-label':tr('导出倍率','Export scale')}})
+    for(const [val,cn,en] of [['2','2× 高清','2× HD'],['3','3× 超清','3× Ultra'],['1','1× 标准','1× Standard']])scaleSelect.createEl('option',{attr:{value:val}}).textContent=tr(cn,en)
+    scaleSelect.value='2'
+    const paperLabel=opts.createEl('label',{cls:'ii-export-check'})
+    const paperBox=paperLabel.createEl('input',{attr:{type:'checkbox'}})
+    paperLabel.createEl('span').textContent=tr('包含纸张网格','Include paper grid')
+    const state=()=>({bg:bgSelect.value,scale:Number(scaleSelect.value),paper:paperBox.checked})
+    const refresh=()=>{
+      const {canvas:rendered,width,height}=this.renderExportCanvas(state())
+      preview.width=rendered.width;preview.height=rendered.height
+      preview.getContext('2d').drawImage(rendered,0,0)
+      previewWrap.classList.toggle('ii-checker',bgSelect.value==='transparent')
+      paperBox.disabled=bgSelect.value==='transparent'
+      meta.textContent=width+' × '+height+' px · '+this.board.lines.length+tr(' 个对象',' objects')
+    }
+    bgSelect.onchange=scaleSelect.onchange=paperBox.onchange=refresh
+    const triggerDownload=(blob,ext)=>{
+      const url=URL.createObjectURL(blob)
+      const a=doc.createElement('a')
+      a.href=url;a.download='sketchleaf-'+this.board.id.slice(0,8)+'.'+ext
+      doc.body.appendChild(a);a.click();a.remove()
+      this.win.setTimeout(()=>URL.revokeObjectURL(url),1500)
+    }
+    const row=d.createDiv({cls:'ii-export-actions'})
+    const act=(cn,en,fn,primary=false)=>{
+      const btn=row.createEl('button',{cls:primary?'mod-cta':'',attr:{type:'button'}})
+      btn.textContent=tr(cn,en)
+      btn.onclick=fn
+      return btn
+    }
+    act('复制 PNG','Copy PNG',async()=>{
+      const {canvas:rendered}=this.renderExportCanvas(state())
+      const blob=await new Promise(resolve=>rendered.toBlob(resolve,'image/png'))
+      if(!blob)return
+      try{
+        if(typeof ClipboardItem==='undefined'||!navigator.clipboard?.write)throw Error('unsupported')
+        await navigator.clipboard.write([new ClipboardItem({'image/png':blob})])
+        this.showToast(tr('已复制高清 PNG 到剪贴板','Copied HD PNG to clipboard'))
+        d.close()
+      }catch{
+        triggerDownload(blob,'png')
+        new Notice(tr('当前环境不支持直接写入图片剪贴板，已改为下载 PNG','Clipboard image copy unavailable; downloaded PNG instead'))
+        d.close()
+      }
+    },true)
+    act('下载 PNG','Download PNG',async()=>{
+      const {canvas:rendered}=this.renderExportCanvas(state())
+      const blob=await new Promise(resolve=>rendered.toBlob(resolve,'image/png'))
+      if(blob){triggerDownload(blob,'png');this.showToast(tr('已下载 PNG','Downloaded PNG'));d.close()}
+    })
+    act('复制 SVG','Copy SVG',async()=>{
+      const svg=encode(this.board.lines)
+      try{await navigator.clipboard.writeText(svg);this.showToast(tr('已复制 SVG 代码','Copied SVG markup'));d.close()}
+      catch{triggerDownload(new Blob([svg],{type:'image/svg+xml'}),'svg');d.close()}
+    })
+    act('下载 SVG','Download SVG',()=>{
+      triggerDownload(new Blob([encode(this.board.lines)],{type:'image/svg+xml'}),'svg')
+      this.showToast(tr('已下载 SVG','Downloaded SVG'))
+      d.close()
+    })
+    const close=d.createEl('button',{cls:'ii-library-close',attr:{type:'button'}})
+    close.textContent=tr('关闭','Close')
+    close.onclick=()=>d.close()
+    d.showModal()
+    refresh()
+  }
+  updateSelectionBar(selectedLines){
+    if(!this.selBar)return
+    const show=this.editing&&!this.active&&!this.board.waiting&&!this.textDialog?.open&&selectedLines.length>0&&!this.selectedRoute()
+    this.selBar.hidden=!show
+    if(!show)return
+    const count=units(selectedLines).length
+    const fillables=selectedLines.filter(l=>ports(l).length===4)
+    const rects=selectedLines.filter(isRectShape)
+    const strokes=selectedLines.filter(l=>!l.text&&!l.marker)
+    const texts=selectedLines.filter(l=>l.text)
+    const hasEmbeddedText=texts.length===1&&(selectedLines.length===1||(selectedLines.length===2&&fillables.length===1))
+    this.selFill.hidden=!fillables.length
+    if(fillables.length)this.selFill.value=fillables[0].fill||''
+    this.selRx.hidden=!rects.length
+    if(rects.length)this.selRx.value=String(rects[0].rx||0)
+    this.selWidth.hidden=!strokes.length||this.tablet
+    if(strokes.length)this.selWidth.value=String([2,4,8].includes(strokes[0].width)?strokes[0].width:4)
+    this.selFontSize.hidden=!hasEmbeddedText
+    if(hasEmbeddedText)this.selFontSize.value=String(texts[0].size)
+    this.selAlignLeft.hidden=this.selAlignCenter.hidden=this.selAlignTop.hidden=this.tablet||count<2
+    this.selSpaceX.hidden=this.tablet||count<3
+    const canLayer=!this.tablet&&this.board.lines.length>selectedLines.length
+    this.selFront.hidden=this.selBack.hidden=!canLayer
+    this.selGroup.hidden=count<2
+    this.selUngroup.hidden=!selectedLines.some(groupKey)
+    const rect=this.viewport.getBoundingClientRect()
+    if(!rect.width||!rect.height)return
+    const box=bounds(selectedLines)
+    const cx=((box.left+box.right)/2-this.x)*this.zoom*rect.width/this.viewW
+    const topY=(box.top-this.y)*this.zoom*rect.height/this.viewH
+    const botY=(box.bottom-this.y)*this.zoom*rect.height/this.viewH
+    const bw=this.selBar.offsetWidth||280,bh=this.selBar.offsetHeight||44
+    const full=!!(this.parent||this.companion||this.fullscreenDialog)
+    const dock=this.tablet&&full?padDockPos(this.board.plugin):'bottom'
+    const sidePad=this.drawerMode||this.moreOpen?330:76
+    const leftSafe=this.tablet?(dock==='left'&&!this.zenMode?sidePad:12):60
+    const rightSafe=this.tablet?(dock==='right'&&!this.zenMode?sidePad:12):10
+    const topSafe=this.tablet?(full?72:8):54
+    const botSafe=this.tablet?(full?(dock==='bottom'&&!this.zenMode?96:16):8):54
+    const left=clamp(Math.round(cx-bw/2),leftSafe,Math.max(leftSafe,rect.width-bw-rightSafe))
+    let top=Math.round(topY-bh-16)
+    if(top<topSafe)top=Math.round(botY+16)
+    top=clamp(top,topSafe,Math.max(topSafe,rect.height-bh-botSafe))
+    this.selBar.style.left=left+'px'
+    this.selBar.style.top=top+'px'
+  }
+  paint(){
+    this.resizeCanvas()
+    this.paintStatic()
+    this.paintLive()
+    this.paintMinimap()
+    if(this.selBar&&this.active)this.selBar.hidden=true
   }
   layout(tablet){
     const tools=(...names)=>names.map(name=>this.tools.get(name))
     this.shapeGroup.replaceChildren(...tools('rect','oval','line','curve','arrow','connect','auto'))
     this.moreOpen=false
-    this.viewGroup.replaceChildren(this.paperBtn,this.zoomBtn,this.fitBtn,this.tabletBtn,this.templates)
+    this.viewGroup.replaceChildren(this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.fitBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
     this.common.replaceChildren(...tools('erase','cut','text'))
     if(tablet){
       this.inkGroup.replaceChildren(...tools('pen','marker'))
-      this.extra.replaceChildren(...tools('cut','lasso','text','pan'),this.viewGroup)
-      this.quick.replaceChildren(this.inkGroup,...tools('erase','select'),this.shapeTab,this.moreBtn)
-      this.toolStrip.replaceChildren(this.widths,this.fitBtn)
-      this.bar.replaceChildren(this.historyGroup,this.toolStrip,this.finishGroup)
-      this.optionStrip.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.quick)
+      this.extra.replaceChildren(...tools('pan'),this.viewGroup)
+      this.quick.replaceChildren(this.inkGroup,...tools('erase','select','lasso'),this.shapeTab,...tools('text'),this.styleBtn,this.moreBtn)
+      this.finishGroup.replaceChildren(this.fitBtn,this.palmBtn,this.dockPosBtn,this.zenBtn,...(this.expandBtn?[this.expandBtn]:[]),this.done)
+      this.bar.replaceChildren(this.historyGroup,this.finishGroup)
+      this.popBody.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths)
+      this.optionStrip.replaceChildren(this.padPopover,this.quick)
     }else{
       this.tabs.appendChild(this.shapeTab)
       this.navigation.replaceChildren(...tools('select','lasso','pan'))
       this.inkGroup.replaceChildren(...tools('pen','marker'))
       this.toolStrip.replaceChildren(this.navigation,this.shapeGroup,this.common,this.inkGroup)
+      this.finishGroup.replaceChildren(this.helpBtn,this.zenBtn,...(this.expandBtn?[this.expandBtn]:[]),this.done)
       this.bar.replaceChildren(this.toolStrip,this.finishGroup)
       this.optionStrip.replaceChildren(this.historyGroup,this.actions,this.radii,this.palette,this.viewGroup)
     }
@@ -2128,12 +3841,19 @@ class Panel extends MarkdownRenderChild {
   }
   draw(fromBoard=false) {
     const b=this.board,p=this.prefs
+    if(fromBoard&&this.dialog?.open)return
+    if(fromBoard&&b.inking&&!this.active&&!b.error&&!b.mirror?.saveError&&!b.waiting){
+      this.back.disabled=!b.undo.length
+      this.forward.disabled=!b.redo.length
+      return
+    }
+    if(!fromBoard){this.win.clearTimeout(this.inkPause);this.inkPause=null}
     if(fromBoard&&this.active?.pen&&this.active.startedAsInk&&!b.error&&!b.mirror?.saveError)return
     const tablet=b.plugin.inputTablet??tabletMode(b.plugin)
     if(this.tablet!==tablet){
       if(this.tablet!==undefined&&!this.active&&!this.parent){
         this.selected.clear()
-        p.mode=tablet?'pen':'select'
+        p.mode='select'
         this.shapePage=p.shapePage=false
       }
       this.tablet=tablet
@@ -2147,60 +3867,140 @@ class Panel extends MarkdownRenderChild {
     // Do not clear the drawing surface underneath a moving pen. finish()
     // redraws with the newest board, including remote edits and acknowledgements.
     if(!(fromBoard&&this.active?.pen&&this.active.startedAsInk))this.paint()
+    this.dark=isDarkCanvas(this)
+    this.root.classList.toggle('ii-dark-canvas',this.dark)
     this.root.classList.toggle('ii-editing',this.editing)
-    this.bar.hidden=this.row.hidden=!this.editing
+    const fullPad=tablet&&(!!this.parent||!!this.companion)
+    const dock=fullPad?padDockPos(b.plugin):'bottom'
+    const isShapeMode=shapes.includes(p.mode)||p.mode==='connect'||p.mode==='auto'
+    this.root.dataset.dock=dock
+    this.root.classList.toggle('ii-zen',!!this.zenMode&&fullPad)
+    this.bar.hidden=!this.editing
+    this.row.hidden=!this.editing||(!!this.zenMode&&fullPad)
+    this.zenBtn.hidden=!fullPad
+    this.dockPosBtn.hidden=!fullPad
+    this.palmBtn.hidden=!fullPad
+    this.zenBtn.setAttribute('aria-pressed',String(!!this.zenMode))
+    this.palmBtn.setAttribute('aria-pressed',String(localInput(b.plugin,palmKey)==='yes'))
+    if(this.lastDockIcon!==dock){
+      this.lastDockIcon=dock
+      setIcon(this.dockPosBtn,dock==='left'?'panel-left':dock==='right'?'panel-right':'panel-bottom')
+    }
+    if(this.lastThemeIcon!==this.dark){
+      this.lastThemeIcon=this.dark
+      setIcon(this.themeBtn,this.dark?'sun':'moon')
+    }
+    if(this.expandBtn)this.expandBtn.hidden=!!this.fullscreenDialog
     const selected=this.selectedRoute()
     const free=paths.includes(p.mode)||!!selected
     // Opening an inspector must not move the line away from the pointer.
     const anchor=selected?this.viewport:this.bar
     if(this.pathsBar.previousElementSibling!==anchor)anchor.after(this.pathsBar)
-    this.pathsBar.hidden=!this.editing||!free
+    this.pathsBar.hidden=!this.editing||!free||(!!this.zenMode&&fullPad)
     this.routeSelect.value=selected?.route||p.route||'direct'
     this.headSelect.value=selected?.heads??p.heads??(p.mode==='arrow'?'end':'none')
     const styleParent=free?this.pathsBar:this.palette
     if(this.dashBtn.parentElement!==styleParent)styleParent.appendChild(this.dashBtn)
     this.launcher.hidden=this.editing
-    this.extra.hidden=!tablet||!this.moreOpen
+    const popMode=fullPad?this.drawerMode:null
+    if(fullPad)this.moreOpen=popMode==='more'
+    this.padPopover.hidden=fullPad&&!popMode
+    this.padPopover.dataset.mode=popMode||''
+    this.popHead.hidden=!fullPad||!popMode
+    if(fullPad&&popMode){
+      this.popTitle.textContent=popMode==='shapes'?tr('选择图形','Shapes'):
+        popMode==='eraser'?tr('橡皮擦设置','Eraser'):
+        popMode==='more'?tr('画布工具','Canvas tools'):
+        p.mode==='marker'?tr('荧光笔样式','Highlighter'):
+        isShapeMode?tr('图形样式','Shape style'):tr('画笔样式','Pen style')
+    }
+    const shapeIconMap={rect:'square',oval:'circle',line:'minus',arrow:'move-up-right',curve:'spline',connect:'workflow',auto:'wand-2'}
+    const wantedShapeIcon=tablet&&isShapeMode?(shapeIconMap[p.mode]||'shapes'):'shapes'
+    if(this.lastShapeIcon!==wantedShapeIcon){
+      this.lastShapeIcon=wantedShapeIcon
+      const oldSvg=this.shapeTab.querySelector('svg')
+      if(oldSvg)oldSvg.remove()
+      const holder=this.shapeTab.ownerDocument.createElement('span')
+      setIcon(holder,wantedShapeIcon)
+      if(holder.firstChild)this.shapeTab.prepend(holder.firstChild)
+    }
+    this.extra.hidden=!tablet||(fullPad?popMode!=='more':!this.moreOpen)
     this.moreBtn.setAttribute('aria-expanded',String(!!this.moreOpen))
-    this.moreBtn.setAttribute('aria-pressed',String(!!this.moreOpen||['cut','lasso','text','pan'].includes(p.mode)))
-    this.shapeGroup.hidden=tablet&&(!this.shapePage||this.moreOpen)
-    this.inkTab.setAttribute('aria-pressed',String(!this.shapePage))
-    this.shapeTab.setAttribute('aria-pressed',String(this.shapePage))
+    this.moreBtn.setAttribute('aria-pressed',String(!!this.moreOpen||p.mode==='pan'))
+    this.shapeGroup.hidden=tablet&&(fullPad?popMode!=='shapes':(!isShapeMode||this.moreOpen))
+    this.inkTab.setAttribute('aria-pressed',String(!isShapeMode))
+    this.shapeTab.setAttribute('aria-pressed',String(isShapeMode&&!this.moreOpen))
     const session=b.plugin.session
     this.followBtn.hidden=!session?.follow||!b.ready||b.error||b.pending.length>0
     this.tabletBtn.hidden=this.followBtn.hidden
-    this.statusBox.hidden=!b.waiting&&!b.error&&b.ready&&!b.pending.length&&!b.outbox.length&&!b.mirror?.saveError&&!b.mirror?.saving
-    this.statusBox.classList.toggle('ii-passive',!b.waiting&&b.ready&&!b.error&&!b.mirror?.saveError)
+    const pairedLive=!!session?.paired&&!b.diagnostic
+    const idleConnected=pairedLive&&!b.localDraft&&!b.waiting&&!b.error&&b.ready&&!b.pending.length&&!b.outbox.length&&!b.mirror?.saveError&&!b.mirror?.saving
+    this.statusBox.hidden=!pairedLive&&!b.localDraft&&!b.waiting&&!b.error&&b.ready&&!b.pending.length&&!b.outbox.length&&!b.mirror?.saveError&&!b.mirror?.saving
+    this.statusBox.classList.toggle('ii-passive',!b.waiting&&b.ready&&!b.error&&!b.mirror?.saveError&&(this.editing||!idleConnected))
     const receiving=b.waiting
     this.back.disabled=!!receiving||!b.undo.length
     this.forward.disabled=!!receiving||!b.redo.length
+    const peerName=peerLabel(session)
     this.info.textContent=b.waiting&&b.mirror?tr('正在连接画板 · 等待对端 SVG','Joining · Waiting for peer SVG'):b.waiting?(b.outbox.length?tr('待重连 · 请检查设备连接','Reconnect in settings'):tr('等待 SVG 同步','Waiting for SVG sync')):
-      b.mirror?.live?tr('双向编辑 · ','Live editing · ')+(b.mirror.sender?b.status:
-        b.mirror.saveError?tr('对端保存失败','Remote save failed'):b.outbox.length||b.mirror.saving?tr('等待保存','Saving'):tr('对端已保存','Saved by peer')):b.status
+      b.mirror?.live?(b.mirror.sender?(b.pending.length?b.status:tr('已连接 '+peerName,'Connected · '+peerName)):
+        b.mirror.saveError?tr('对端保存失败','Remote save failed'):b.outbox.length||b.mirror.saving?tr('等待保存','Saving'):tr('已连接 '+peerName+' · 已保存','Connected · '+peerName+' · Saved')):
+      pairedLive?tr('已连接 '+peerName,'Connected · '+peerName):b.status
+    if(b.localDraft&&!b.error&&!b.waiting&&!b.mirror?.saveError)this.info.textContent=tr('本机草稿 · 完成后同步','Local draft · Tap Done to sync')
     this.info.classList.toggle('ii-error',!!b.error||!!b.mirror?.saveError)
+    this.info.classList.toggle('ii-connected',pairedLive&&!b.error&&!b.waiting&&!b.mirror?.saveError)
+    this.info.title=pairedLive&&!this.editing?tr('点击查看连接状态或断开','Click to manage or disconnect'):t('重新读取或重试保存')
     this.recover.hidden=!b.ready||!b.error||!b.pending.length
     this.size.hidden=tablet
-    this.widths.hidden=!tablet||!['pen','marker','auto',...shapes,'connect'].includes(p.mode)
-    const width=tablet&&p.mode==='marker'?(p.markerWidth??this.board.plugin.options.width):p.width
+    this.zoomOutBtn.hidden=this.zoomInBtn.hidden=this.minimapBtn.hidden=tablet
+    this.minimapBtn.setAttribute('aria-pressed',String(!!this.minimapEnabled))
+    const showStyle=fullPad?popMode==='style':!this.moreOpen
+    const showEraser=fullPad?popMode==='eraser':!this.moreOpen
+    this.widths.hidden=!tablet||!showStyle||!['pen','marker','auto',...shapes,'connect'].includes(p.mode)
+    const width=tablet&&p.mode==='marker'?(p.markerWidth??this.board.plugin.options.width):tablet&&isShapeMode?(p.shapeWidth??p.width):p.width
     this.widthButtons.forEach((btn,i)=>btn.setAttribute('aria-pressed',String([2,4,8][i]===width)))
     this.size.textContent=({2:t('细'),4:t('中'),8:t('粗')})[p.width]
     const mark=(el,on)=>el.setAttribute('aria-pressed',String(!!on))
     const marker=p.mode==='marker'
+    const activeInk=tablet&&isShapeMode?(p.shapeInk??p.ink):p.ink
+    const hasStyle=inkTool(p.mode)||isShapeMode||p.mode==='erase'||p.mode==='cut'
+    this.styleBtn.hidden=!fullPad||!hasStyle
+    this.styleBtn.firstElementChild.style.backgroundColor=marker?markers[p.marker]:(p.mode==='erase'||p.mode==='cut')?'transparent':displayColor(colors[activeInk],this.dark)
+    this.styleBtn.classList.toggle('ii-style-eraser',p.mode==='erase'||p.mode==='cut')
+    mark(this.styleBtn,popMode==='style'||popMode==='eraser')
     this.swatches.forEach((btn,i)=>{
       const label=marker?[t('柠檬黄'),t('天蓝'),t('粉色'),t('薄荷绿')][i]:pens[i]
       btn.title=label
       btn.setAttribute('aria-label',label)
-      btn.firstElementChild.style.backgroundColor=(marker?markers:colors)[i]
-      mark(btn,(marker?p.marker:p.ink)===i)
+      btn.firstElementChild.style.backgroundColor=marker?markers[i]:displayColor(colors[i],this.dark)
+      mark(btn,(marker?p.marker:activeInk)===i)
     })
-    for(const [mode,btn] of this.tools)mark(btn,p.mode===mode)
-    this.radii.hidden=p.mode!=='cut'||tablet&&this.moreOpen
-    this.radiusButtons.forEach((btn,i)=>mark(btn,b.plugin.eraserRadius===[7,14,24][i]))
+    this.selSwatches.forEach((btn,i)=>{btn.firstElementChild.style.backgroundColor=displayColor(colors[i],this.dark)})
+    for(const [mode,btn] of this.tools){
+      const on=tablet
+        ?(!this.moreOpen&&(p.mode===mode||(mode==='erase'&&p.mode==='cut')))
+        :(p.mode===mode)
+      mark(btn,on)
+    }
+    this.radii.hidden=tablet?(!['erase','cut'].includes(p.mode)||!showEraser):p.mode!=='cut'
+    this.radiiLabel.hidden=tablet
+    this.eraserSwitch.hidden=!tablet
+    this.autoResumeBtn.hidden=!tablet
+    mark(this.autoResumeBtn,b.plugin.options.autoResume===true)
+    mark(this.strokeEraserOpt,p.mode==='erase')
+    mark(this.partialEraserOpt,p.mode==='cut')
+    this.radiusButtons.forEach((btn,i)=>{
+      btn.hidden=tablet&&p.mode!=='cut'
+      mark(btn,b.plugin.eraserRadius===[7,14,24][i])
+    })
     this.favorites.hidden=!['pen','marker'].includes(p.mode)
     if(!this.favorites.hidden)this.showPens()
-    this.palette.hidden=['select','lasso','cut'].includes(p.mode)||tablet&&(this.moreOpen||['erase','cut','pan'].includes(p.mode))
+    this.palette.hidden=['select','lasso','cut'].includes(p.mode)||tablet&&(!showStyle||['erase','cut','pan'].includes(p.mode))
     this.dashBtn.hidden=!selected&&!shapes.includes(p.mode)&&!['connect','auto'].includes(p.mode)
     this.dashBtn.value=String((selected?selected.line.dash:p.dash)||0)
+    this.fillBtn.hidden=!['rect','oval'].includes(p.mode)
+    this.fillBtn.value=p.fill||''
+    this.rxBtn.hidden=p.mode!=='rect'
+    this.rxBtn.value=String(p.rx||0)
     const selectedLines=this.selection(),n=selectedLines.length
     this.arranger.hidden=!n
     this.arranger.value=''
@@ -2208,32 +4008,44 @@ class Panel extends MarkdownRenderChild {
       const count=units(selectedLines).length
       for(const opt of this.arranger.options){
         opt.disabled=opt.value==='ungroup'?!selectedLines.some(groupKey):
+          ['front','back','up','down'].includes(opt.value)?this.board.lines.length<=selectedLines.length:
           opt.value.startsWith('space')?count<3:!opt.value.startsWith('ink')&&!['','save','grow','shrink'].includes(opt.value)&&count<2
       }
     }
-    this.actions.hidden=tablet&&!n
-    this.hint.hidden=!this.palette.hidden||tablet
+    this.actions.hidden=!n
+    this.hint.hidden=!this.palette.hidden||tablet||!n
     if(tablet&&n&&!this.hadSelection)this.optionStrip.scrollLeft=0
     this.hadSelection=!!n
     this.hint.textContent=selected?(selected.mid?tr('圆点调端点 · 菱形调弧度','Ends ○ · Bend ◇'):tr('拖动圆点调端点','Drag circles to adjust ends')):n?t('拖动选区 · ')+n+t(' 笔'):p.mode==='lasso'?t('圈住整笔'):tr('点击或框选','Click or drag')
     this.copy.disabled=this.remove.disabled=!!receiving||!n
+    this.updateSelectionBar(selectedLines)
+    this.actions.hidden=!n||(fullPad&&!this.selBar.hidden)
+    this.copy.hidden=this.remove.hidden=!this.selBar.hidden
     this.paperBtn.textContent=papers[this.paper]
     this.canvas.dataset.paper=this.paper
-    this.canvas.style.touchAction=this.editing?'none':'auto'
-    this.canvas.style.cursor=!this.editing?'default':p.mode==='pan'?'grab':p.mode==='text'?'text':p.mode==='select'?'default':'crosshair'
+    const ta=this.editing?'none':'auto'
+    if(this.canvas.style.touchAction!==ta)this.canvas.style.touchAction=ta
+    const cur=!this.editing?'default':p.mode==='pan'?'grab':p.mode==='text'?'text':p.mode==='select'?'default':'crosshair'
+    if(this.canvas.style.cursor!==cur)this.canvas.style.cursor=cur
   }
   onunload() {
     this.removeKeys()
+    this.removeZoom?.()
+    this.resizer?.disconnect()
     this.libraryDialog?.close()
+    this.exportDialog?.close()
     this.helpDialog?.close()
     this.textDialog?.close()
     this.clearGesture()
     this.collapse()
+    this.exitFullscreen()
     if(this.active?.mode==='text')this.abort();else this.finish()
-    cancelAnimationFrame(this.frame)
+    this.win.cancelAnimationFrame(this.frame)
+    this.win.clearTimeout(this.inkPause)
+    this.win.clearTimeout(this.toastTimer)
     this.inkLayer=null
     this.board.views.delete(this)
-    if(!this.board.views.size&&this.board.inkTimer)this.board.sync()
+    if((this.companion||!this.board.views.size)&&this.board.inkTimer)this.board.sync()
     if(!this.board.diagnostic&&!this.board.views.size)this.board.plugin.session?.visibility(this.board,false)
     this.board.release()
     this.root.remove()
@@ -2242,12 +4054,23 @@ class Panel extends MarkdownRenderChild {
 // One device session per plugin. One independent stream per board opened by the non-saving peer.
 // Never render peer-supplied markup or interpret filenames from peers.
 const wireLimit=4000000
+function checkStrokeIds(lines){
+  const ids=new Set()
+  for(const line of lines){
+    if(!validId(line?.id)||ids.has(line.id)||line.link!==undefined&&
+      (typeof line.link!=='string'||!/^(?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3])$/.test(line.link)))throw Error(t('画板数据无效'))
+    ids.add(line.id)
+  }
+}
 function parseFrame(data){
   const {height,lines}=typeof data==="string"?JSON.parse(data):data
   if(![640,1280,1920,2560].includes(height)||!Array.isArray(lines)||lines.length>25000)throw Error(t('画板数据无效'))
+  checkStrokeIds(lines)
   for(const l of lines){
     if(l.text!==undefined&&(!cleanText(l.text)||![18,24,32,40,56,72].includes(l.size)||l.points?.length!==2))throw Error(t('画板数据无效'))
     if(l.dash!==undefined&&(![1,2].includes(l.dash)||l.widths||l.text))throw Error(t('笔迹无效'))
+    if(l.fill!==undefined&&(typeof l.fill!=='string'||!/^#[a-f0-9]{6}$/.test(l.fill)||l.text||l.marker||l.widths))throw Error(t('笔迹无效'))
+    if(l.rx!==undefined&&(![12,24].includes(l.rx)||l.text||l.marker||l.widths))throw Error(t('笔迹无效'))
     if(typeof l.color!=='string'||!/^#[a-f0-9]{6}$/.test(l.color)||!Number.isInteger(l.width)||l.width<1||l.width>64||
       !Array.isArray(l.points)||!l.points.length||!l.points.every(validPoint)||
       (l.widths!==undefined&&(!Array.isArray(l.widths)||l.widths.length!==l.points.length||l.widths.some(w=>!Number.isInteger(w)||w<1||w>32))))throw Error(t('笔迹无效'))
@@ -2255,6 +4078,21 @@ function parseFrame(data){
   return Object.assign(lines,{height})
 }
 const tr=(zh,en)=>chinese?zh:en
+const quantizeLines=lines=>lines.map(l=>l.points.some(([x,y])=>!Number.isInteger(x)||!Number.isInteger(y))?{...l,points:l.points.map(([x,y])=>[Math.round(x),Math.round(y)])}:l)
+function localPeerInfo(p){
+  const Platform=require('obsidian').Platform
+  const tablet=p?.inputTablet??!!Platform?.isMobile
+  const name=Platform?.isIosApp?'iPad':Platform?.isAndroidApp?'Android':Platform?.isMacOS?'Mac':Platform?.isWin?'Windows':tablet?'Tablet':'Desktop'
+  return {name,tablet,version:String(p?.manifest?.version||'0.30.0').replace(/[^\x20-\x7e]/g,'').slice(0,24),decimal:true,byeForget:true,styleV1:true}
+}
+const peerLabel=s=>{
+  const raw=s?.peerInfo?.name||(s?.sender?'Mac':'iPad')
+  return raw==='Tablet'?tr('平板','Tablet'):raw==='Desktop'?tr('电脑','Desktop'):raw
+}
+const peerDetail=s=>{
+  const name=peerLabel(s),ver=s?.peerInfo?.version
+  return ver?name+' (v'+ver+')':name
+}
 const deviceKey='sketchleaf:device-v1'
 const isSecret=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
 const randomSecret=()=>uid()+uid()+uid().slice(0,16)
@@ -2264,15 +4102,18 @@ const utf8=new TextEncoder()
 const validBoard=f=>typeof f?.id==='string'&&/^[a-f0-9]{24}$/.test(f.id)&&typeof f.legacy==='boolean'
 function localDevice(p){
   try{
-    const v=JSON.parse(p.app.loadLocalStorage(deviceKey))
+    const raw=p.app.loadLocalStorage?.(deviceKey)
+    if(!raw)return
+    const v=JSON.parse(raw)
     if(isSecret(v?.key)&&typeof v.sender==='boolean')return v
-  }catch{}
+  }catch{new Notice(tr('读取设备配对失败，请保留本机数据','Could not read the pairing. Keep local data intact.'))}
 }
 function remember(p,device){
   p.device=device
   try{p.app.saveLocalStorage(deviceKey,JSON.stringify(device||null))}
   catch{new Notice(tr('无法保存设备，请重新配对','Device could not be saved. Pair again next time.'))}
   p.refreshSession?.()
+  p.updateStatusBar?.()
 }
 const workerOrigin=url=>typeof url==='string'&&/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(url)
 const hexBytes=s=>Uint8Array.from(s.match(/../g),v=>parseInt(v,16))
@@ -2283,15 +4124,33 @@ async function signTicket(owner,key,role){
   return hexText(await crypto.subtle.sign('HMAC',signer,utf8.encode(role+':'+await roomName(key))))
 }
 // Only an explicitly provisioned desktop can issue new room tickets.
-function loadOwner(){
+const relaySecretId='sketchleaf-signal'
+function loadOwner(app){
   if(!require('obsidian').Platform?.isDesktopApp)return
   try{
-    const fs=require('node:fs'),path=require('node:path')
-    const dir=path.join(require('node:os').homedir(),'.config','sketchleaf')
-    const origin=fs.readFileSync(path.join(dir,'origin'),'utf8').trim()
-    const secret=JSON.parse(fs.readFileSync(path.join(dir,'signal.json'),'utf8')).SIGNAL_KEY
+    const raw=app.secretStorage?.getSecret(relaySecretId)
+    if(!raw)return
+    const {origin,secret}=JSON.parse(raw)
     if(workerOrigin(origin)&&isSecret(secret))return {origin,secret}
-  }catch{}
+  }catch{ /* Report malformed or unavailable settings without exposing secrets. */ }
+  new Notice(tr('无法读取私有中继配置，请检查连接选项','Check the private relay in Connection options'))
+}
+async function readRelayFiles(files,fallback){
+  const config=files.find(f=>f.name==='signal.json')
+  const host=files.find(f=>f.name==='origin')
+  if(!config||files.length!==(host?2:1)||files.some(f=>f.size>4096))throw Error('Unexpected relay files')
+  const origin=host?(await host.text()).trim():fallback
+  const secret=JSON.parse(await config.text()).SIGNAL_KEY
+  if(!workerOrigin(origin)||!isSecret(secret))throw Error('Invalid relay files')
+  return {origin,secret}
+}
+function saveRelay(p,origin,secret){
+  if(!workerOrigin(origin)||!isSecret(secret)||p.link||p.session||p.qr||
+    p.device?.cloud&&!p.device.sender&&p.device.cloud!==origin)throw Error('Invalid relay configuration')
+  const raw=JSON.stringify({origin,secret})
+  p.app.secretStorage.setSecret(relaySecretId,raw)
+  if(p.app.secretStorage.getSecret(relaySecretId)!==raw)throw Error('Relay storage unavailable')
+  p.owner={origin,secret}
 }
 function useWorker(p){return !!p.owner&&p.app.loadLocalStorage?.('sketchleaf:vault-only')!=='yes'}
 // Each role writes only its own encrypted mailbox. No SDP or credentials in file names.
@@ -2320,6 +4179,7 @@ class DeviceLink {
     this.status=message
     if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=message
     this.plugin.refreshSession?.()
+    this.plugin.updateStatusBar?.()
   }
   async init(){
     const raw=Uint8Array.from(this.device.key.match(/../g),s=>parseInt(s,16))
@@ -2367,9 +4227,10 @@ class DeviceLink {
   }
   close(){
     this.closed=true
-    clearTimeout(this.timer)
+    window.clearTimeout(this.timer)
     if(this.plugin.link===this)this.plugin.link=null
     this.plugin.refreshSession?.()
+    this.plugin.updateStatusBar?.()
   }
   async tick(){
     const p=this.plugin
@@ -2378,7 +4239,7 @@ class DeviceLink {
       this.close()
       p.session?.stop()
       if(p.device?.auto&&p.options.live){
-        p.reconnect=setTimeout(()=>connectDevice(p,p.device),30000)
+        p.reconnect=window.setTimeout(()=>connectDevice(p,p.device),30000)
         return
       }
       new Notice(tr('设备暂未上线，请稍后点「连接」','Device unavailable. Tap Connect to try again.'))
@@ -2433,14 +4294,14 @@ class DeviceLink {
           this.progress(error.message)
           this.failed=true
           if(p.session?.link===this)p.session.stop()
-          this.timer=setTimeout(()=>this.tick(),8000)
+          this.timer=window.setTimeout(()=>this.tick(),8000)
           return
         }
         if(error?.name==='Unauthorized'){
           this.progress(tr('配对授权失效，请重新配对','Authorization expired. Pair again.'))
           this.failed=true
           this.plugin.session?.stop()
-          this.timer=setTimeout(()=>this.tick(),15000)
+          this.timer=window.setTimeout(()=>this.tick(),15000)
           return
         }
         const kind=String(error?.name||'Error').replace(/[^a-zA-Z]/g,'').slice(0,32)
@@ -2451,17 +4312,17 @@ class DeviceLink {
     }
     if(!this.closed){
       p.refreshSession?.()
-      this.timer=setTimeout(()=>this.tick(),this.failed?8000:this.endpoint?1100:2500)
+      this.timer=window.setTimeout(()=>this.tick(),this.failed?8000:this.endpoint?1100:2500)
     }
   }
   create(){
     const s=new Mirror({plugin:this.plugin,path:null},this.sender)
     s.link=this
-    clearTimeout(s.timer)
-    s.timer=setTimeout(()=>s.stop(),Math.max(1,this.deadline-Date.now()))
+    window.clearTimeout(s.timer)
+    s.timer=window.setTimeout(()=>s.stop(),Math.max(1,this.deadline-Date.now()))
     s.onlive=()=>{
       this.close()
-      if(this.until)s.timer=setTimeout(()=>s.stop(),15000)
+      if(this.until)s.timer=window.setTimeout(()=>s.stop(),15000)
       if(this.until&&this.sender){
         s.pendingKey=randomSecret()
         s.channel.send('key:'+s.pendingKey)
@@ -2473,31 +4334,43 @@ class DeviceLink {
 }
 function connectDevice(p,device,until=0){
   if(!p.options.live||p.session||p.link||!device)return
-  if(!globalThis.crypto?.subtle||typeof RTCPeerConnection==='undefined')return new Notice(tr('当前环境无法使用设备连接','Device connections unavailable'))
-  clearTimeout(p.reconnect)
+  if(!window.crypto?.subtle||typeof RTCPeerConnection==='undefined')return new Notice(tr('当前环境无法使用设备连接','Device connections unavailable'))
+  window.clearTimeout(p.reconnect)
   if(device.cloud&&!device.sender&&p.owner?.origin!==device.cloud)return new Notice(tr('未找到 Mac 信令配置，请检查服务设置','Missing desktop relay configuration'))
   p.offline=false
   p.link=new DeviceLink(p,device,until)
   p.refreshSession?.()
+  p.updateStatusBar?.()
   p.link.tick()
 }
 function disconnect(p,forget=false){
+  if(forget&&[...p.boards.values()].some(b=>b.outbox.length||b.pending.length||b.localDraft||b.writing)){
+    new Notice(tr('请先提交草稿并等待保存确认，再移除配对','Submit drafts and wait for save confirmation before forgetting this device'))
+    return
+  }
   p.offline=true
-  clearTimeout(p.reconnect)
+  window.clearTimeout(p.reconnect)
   p.resumeCompanion=null
   p.companion?.close()
   p.link?.close()
   const s=p.session
   if(s){
     s.intentional=true
-    if(s.link&&s.live)try{s.channel.send('bye')}catch{}
-    s.stop()
+    let sent=false
+    if(s.live&&s.channel?.readyState==='open'){
+      try{
+        s.channel.send(forget&&s.peerInfo?.byeForget?'bye:forget':'bye')
+        sent=true
+      }catch{ /* The peer may already have disconnected. */ }
+    }
+    s.stop(undefined,sent)
   }
   p.qr?.close()
   if(forget)remember(p,null)
   p.refreshSession?.()
+  p.updateStatusBar?.()
 }
-function deviceDialog(p,incoming,doc=document){
+function deviceDialog(p,incoming,doc=currentDoc()){
   if(!p.options.live)return new Notice(tr('请在 Sketchleaf 设置中开启双向实时编辑','Enable Live editing in Sketchleaf settings'))
   if(p.session?.paired)return new Notice(tr('设备已连接，画板自动同步','Connected. Boards sync automatically.'))
   if(p.device)return new Notice(tr('本机已有配对，请在设备连接中重连。更换设备前请先保存改动。','Already paired. Reconnect in settings. Save edits before changing devices.'))
@@ -2551,7 +4424,7 @@ function deviceDialog(p,incoming,doc=document){
   cancel.onclick=()=>d.close()
   d.showModal()
   const win=doc.defaultView
-  if(win&&doc!==document){
+  if(win&&doc!==window.document){
     const cancel=()=>{if(p.qr===d&&!d.background)disconnect(p)}
     win.addEventListener('pagehide',cancel,{once:true})
     d.addEventListener('close',()=>win.removeEventListener('pagehide',cancel),{once:true})
@@ -2573,7 +4446,6 @@ const validId=id=>typeof id==='string'&&/^[a-f0-9]{24}$/.test(id)
 function validateEdit(edit){
   if(!validId(edit?.op)||!Array.isArray(edit.remove)||edit.remove.length>25000||edit.remove.some(l=>!validId(l?.id)))throw Error('edit')
   const add=parseFrame({height:640,lines:edit.add})
-  if(add.some(l=>!validId(l.id)||l.link!==undefined&&(typeof l.link!=='string'||!/^(?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3])$/.test(l.link))))throw Error('edit')
   return {op:edit.op,remove:edit.remove.map(({id})=>({id})),add:decode(encode(add))}
 }
 class Mirror {
@@ -2591,7 +4463,7 @@ class Mirror {
       this.attach(e.channel)
     }
     if(sender)this.attach(this.pc.createDataChannel('ink-v3'))
-    this.timer=setTimeout(()=>this.stop(this.link?undefined:t('配对超时，请重新发起')),180000)
+    this.timer=window.setTimeout(()=>this.stop(this.link?undefined:t('配对超时，请重新发起')),180000)
     this.plugin.session=this
     this.refresh()
   }
@@ -2625,18 +4497,19 @@ class Mirror {
     if(!peer)return
     this.streams.delete(path)
     peer.closed=true
-    clearTimeout(peer.flush);clearTimeout(peer.retry)
+    window.clearTimeout(peer.flush);window.clearTimeout(peer.retry)
     const b=peer.board
-    if(!this.sender&&b)for(const v of b.views)if(v.active)v.abort()
+    if(!this.sender&&b)for(const v of b.views)if(v.active&&!(v.tablet&&v.active.pen&&v.active.startedAsInk&&b.canQueueInk))v.abort()
     b?.leave()
     b?.release()
   }
   refresh(){
     for(const b of this.plugin.boards.values())for(const v of b.views)v.draw()
     this.plugin.refreshSession?.()
+    this.plugin.updateStatusBar?.()
   }
   connected(){
-    clearTimeout(this.timer)
+    window.clearTimeout(this.timer)
     this.paired=true
     if(this.link?.until){
       remember(this.plugin,{queueId:uid(),key:this.pendingKey,sender:this.sender,auto:true,cloud:this.link.cloud,ticket:this.nextTicket})
@@ -2659,8 +4532,18 @@ class Mirror {
     if(this.link)new Notice(tr('设备已连接','Devices connected'))
   }
   control(data){
-    if(data==='bye'){
-      this.stop()
+    if(data==='bye'||data==='bye:forget'){
+      const forget=data==='bye:forget'
+      const p=this.plugin
+      this.intentional=true
+      p.offline=true
+      window.clearTimeout(p.reconnect)
+      p.resumeCompanion=null
+      p.companion?.close()
+      p.link?.close()
+      this.stop(forget?tr('对端已移除配对','Peer removed pairing'):tr('对端已断开连接','Peer disconnected'))
+      if(forget)remember(p,null)
+      p.updateStatusBar?.()
       return true
     }
     if(!this.paired){
@@ -2737,7 +4620,7 @@ class Mirror {
     try{
       if(!v.getAbstractFileByPath(folder))await v.createFolder(folder)
       if(!peer.closed&&!v.getAbstractFileByPath(b.path))await v.create(b.path,encode([]))
-    }catch{} // A concurrent vault sync may already have created it.
+    }catch{ /* A concurrent sync may have created it. sync() checks the file below. */ }
     if(!peer.closed)b.sync()
   }
   request(board){
@@ -2747,7 +4630,7 @@ class Mirror {
   }
   accompany(){
     if(!this.live||!this.sender||!this.paired||this.companion||this.plugin.companion)return
-    const d=this.companion=document.body.createEl('dialog',{cls:'ii-companion'})
+    const d=this.companion=currentDoc().body.createEl('dialog',{cls:'ii-companion'})
     this.plugin.companion=d
     const bar=d.createDiv({cls:'ii-companion-head'})
     const title=this.companionTitle=bar.createEl('span')
@@ -2763,7 +4646,7 @@ class Mirror {
   }
   bindCompanion(d){
     d.onclose=()=>{
-      clearTimeout(this.switchTimer)
+      window.clearTimeout(this.switchTimer)
       this.companion=null
       if(this.plugin.companion===d)this.plugin.companion=null
       this.plugin.refreshSession?.()
@@ -2774,7 +4657,7 @@ class Mirror {
     }
   }
   showBoard(target,deadline=Date.now()+60000){
-    clearTimeout(this.switchTimer)
+    window.clearTimeout(this.switchTimer)
     if(!this.companion?.open||!this.live)return
     const {id,legacy}=target
     const path=pathOf(id,legacy)
@@ -2786,7 +4669,7 @@ class Mirror {
         return
       }
       this.companionTitle.textContent=waiting?tr('等待编辑和保存完成','Waiting for edits to finish'):tr('等待画板文件同步','Waiting for board sync')
-      this.switchTimer=setTimeout(()=>this.showBoard(target,deadline),400)
+      this.switchTimer=window.setTimeout(()=>this.showBoard(target,deadline),400)
       return
     }
     if(this.pad?.board.path===path){
@@ -2805,7 +4688,7 @@ class Mirror {
     const send=()=>{
       if(this.pad!==pad||!this.live||!this.companion?.open)return
       if(b.ready&&!b.error&&!b.pending.length)return
-      else if(!b.error&&Date.now()<deadline)this.switchTimer=setTimeout(send,100)
+      else if(!b.error&&Date.now()<deadline)this.switchTimer=window.setTimeout(send,100)
       else this.companionTitle.textContent=tr('画板载入失败，请重试','Could not load board. Try again.')
     }
     send()
@@ -2815,7 +4698,7 @@ class Mirror {
     channel.onclose=channel.onerror=()=>this.stop(t('连接已断开'))
     channel.onopen=()=>{
       if(this.closed)return
-      clearTimeout(this.timer)
+      window.clearTimeout(this.timer)
       this.live=true
       this.refresh()
       this.onlive?.()
@@ -2839,16 +4722,16 @@ class Mirror {
           if(!e.data.startsWith('+'))throw Error()
           buffer+=e.data.slice(1)
         }
-      }catch{this.stop(t('无效的画板数据，已断开'))}
+      }catch(err){console.warn('Sketchleaf sync error',err);this.stop(t('无效的画板数据，已断开'))}
     }
   }
   async local(){
     const pc=this.pc
     await pc.setLocalDescription(this.sender?await pc.createOffer():await pc.createAnswer())
     if(pc.iceGatheringState!=='complete')await new Promise(resolve=>{
-      const timer=setTimeout(done,3500)
+      const timer=window.setTimeout(done,3500)
       function done(){
-        clearTimeout(timer)
+        window.clearTimeout(timer)
         pc.removeEventListener('icegatheringstatechange',onchange)
         resolve()
       }
@@ -2856,32 +4739,38 @@ class Mirror {
       pc.addEventListener('icegatheringstatechange',onchange)
     })
     if(this.closed||!pc.localDescription)throw Error(t('会话已关闭'))
-    return btoa(JSON.stringify({protocol:4,path:null,type:pc.localDescription.type,sdp:pc.localDescription.sdp}))
+    return btoa(JSON.stringify({protocol:4,path:null,type:pc.localDescription.type,sdp:pc.localDescription.sdp,peer:localPeerInfo(this.plugin)}))
   }
   async remote(code){
     if(!code||code.length>64000)throw Error(t('设备连接数据不完整'))
-    const {protocol,path,type,sdp}=JSON.parse(atob(code.trim()))
+    const {protocol,path,type,sdp,peer}=JSON.parse(atob(code.trim()))
     if(protocol!==4)throw Object.assign(Error(t('请将两端升级至 0.19.1 或更高版本')),{name:'VersionMismatch'})
     if(path!==null)throw Error(t('请在两端打开同一张画板'))
     if(type!==(this.sender?'answer':'offer')||typeof sdp!=='string'||!sdp.includes('m=application ')||/^m=(audio|video) /m.test(sdp))throw Error(t('连接信息不匹配'))
+    if(peer&&typeof peer==='object'){
+      const clean=s=>typeof s==='string'?s.replace(/[^\w .+-]/g,'').slice(0,24):''
+      this.peerInfo={name:clean(peer.name),tablet:!!peer.tablet,version:clean(peer.version),decimal:peer.decimal===true,byeForget:peer.byeForget===true}
+    }
     await this.pc.setRemoteDescription({type,sdp})
   }
-  stop(reason){
+  stop(reason,flushClose=false){
     if(this.closed)return
     this.closed=true
-    clearTimeout(this.switchTimer)
+    window.clearTimeout(this.switchTimer)
     if(this.link&&!this.paired&&this.plugin.qr&&this.link.closed)this.plugin.qr.close()
     if(this.companion)this.companionTitle.textContent=tr('连接已断开 · 本地书写','Disconnected · Drawing locally')
     const p=this.plugin
     if(this.link&&this.paired&&!this.intentional&&p.device?.auto&&p.options.live){
-      clearTimeout(p.reconnect)
-      p.reconnect=setTimeout(()=>connectDevice(p,p.device),3000)
+      window.clearTimeout(p.reconnect)
+      p.reconnect=window.setTimeout(()=>connectDevice(p,p.device),3000)
     }
-    clearTimeout(this.timer);clearTimeout(this.flush);clearTimeout(this.retry)
+    window.clearTimeout(this.timer);window.clearTimeout(this.flush);window.clearTimeout(this.retry)
     if(this.companion&&!this.intentional)p.resumeCompanion=this
     for(const path of this.streams.keys())this.drop(path)
     this.live=false
-    this.pc.close()
+    const pc=this.pc
+    if(flushClose)window.setTimeout(()=>{pc.close()},80)
+    else pc.close()
     if(this.plugin.session===this)this.plugin.session=null
     this.refresh()
     this.onlive=null
@@ -2890,6 +4779,7 @@ class Mirror {
 }
 class BoardStream {
   constructor(session,path){
+    this.session=session
     this.sent=new Set()
     this.plugin=session.plugin
     this.path=path
@@ -2912,7 +4802,7 @@ class BoardStream {
       this.paintDraft(b)
       return
     }
-    clearTimeout(this.retry)
+    window.clearTimeout(this.retry)
     this.retry=null
     if(this.sender){
       if(!b.ready)return
@@ -2939,14 +4829,16 @@ class BoardStream {
         !Number.isSafeInteger(start)||!Number.isSafeInteger(remove)||start<0||remove<0||
         start+remove>base.length||base.length-remove+lines.length>25000)throw Error('Invalid board splice')
       lines=Object.assign(base.slice(0,start).concat(lines,base.slice(start+remove)),{height:lines.height})
+      checkStrokeIds(lines)
     }
     this.wireLines=lines
     this.revision=(this.revision||0)+1
     this.accept(frame,lines,draft)
   }
   paintDraft(b){
+    if(b.inking)return
     for(const v of b.views){
-      if(v.active?.pen&&v.active.startedAsInk)continue
+      if(v.dialog?.open)continue
       if(v.preview)v.preview()
       else v.paint?.()
     }
@@ -2955,7 +4847,7 @@ class BoardStream {
     const b=this.board
     if(this.closed||!b)return
     if(!this.lines&&(b.pending.length||[...b.views].some(v=>v.active||v.textDialog))){
-      this.retry=setTimeout(()=>this.accept(frame,lines,draft),50)
+      this.retry=window.setTimeout(()=>this.accept(frame,lines,draft),50)
       return
     }
     this.retry=null
@@ -2969,7 +4861,7 @@ class BoardStream {
     this.received=frame.received
     b.join(this)
     b.release()
-    for(const v of b.views)v.draw(true)
+    b.refreshViews()
   }
   nextEdit(board){
     if(this.sent.size>=(this.incremental?32:1))return
@@ -2985,35 +4877,39 @@ class BoardStream {
     for(const delta of batch)if(delta.stream===this.subscription)this.ack=delta.op
   }
   snapshot(packet,b){
-    const lines=b.lines,base=this.wireLines
-    Object.assign(packet,{height:lines.height||640,lines,saving:!!b.pending.length,error:!!b.error})
+    const lines=b.committedLines,base=this.wireLines
+    const compat=!this.session.peerInfo?.decimal
+    let slice=lines
+    Object.assign(packet,{height:lines.height||640,saving:!!b.pending.length,error:!!b.error})
     if(!b.pending.length&&!b.error)this.ack=this.received
     packet.ack=this.ack
-    if(!this.subscription)return
-    packet.received=this.received
-    if(base){
-      let start=0,tail=0
-      const limit=Math.min(base.length,lines.length)
-      while(start<limit&&base[start]===lines[start])start++
-      while(tail<limit-start&&base[base.length-1-tail]===lines[lines.length-1-tail])tail++
-      packet.splice={start,remove:base.length-start-tail,revision:this.revision}
-      packet.lines=lines.slice(start,lines.length-tail)
+    if(this.subscription){
+      packet.received=this.received
+      if(base){
+        let start=0,tail=0
+        const limit=Math.min(base.length,lines.length)
+        while(start<limit&&base[start]===lines[start])start++
+        while(tail<limit-start&&base[base.length-1-tail]===lines[lines.length-1-tail])tail++
+        packet.splice={start,remove:base.length-start-tail,revision:this.revision}
+        slice=lines.slice(start,lines.length-tail)
+      }
+      this.wireLines=lines
+      this.revision=(this.revision||0)+1
     }
-    this.wireLines=lines
-    this.revision=(this.revision||0)+1
+    packet.lines=compat?quantizeLines(slice):slice
   }
   publish(draftOnly=false){
     if(!draftOnly)this.snapshotNeeded=true
     if(!this.live||this.flush||this.closed)return
-    this.flush=setTimeout(()=>{
+    this.flush=window.setTimeout(()=>{
       this.flush=null
       if(this.closed)return
       if(this.channel.bufferedAmount>128000){this.publish(true);return}
       try{
         const b=this.board
-        if(!b?.ready||!this.sender&&!b.views.size&&!b.outbox.length)return
+        if(!b?.ready||!this.sender&&(!this.lines||!b.views.size&&!b.outbox.length))return
         const draft=[]
-        for(const v of b.views)if(v.active?.line?.points.length)draft.push(v.active.line)
+        // Never include a local gesture in a control or commit packet.
         const packet={id:b.id,legacy:b.legacy,draft}
         if(this.sender&&this.subscription)packet.subscription=this.subscription
         if(this.sender&&this.supportsDraft&&!this.snapshotNeeded){
@@ -3025,7 +4921,7 @@ class BoardStream {
         }else{
           const edit=this.nextEdit(b)
           if(edit){
-            packet.edit=edit
+            packet.edit=this.session.peerInfo?.decimal?edit:{...edit,add:quantizeLines(edit.add)}
             this.sent.add(edit.op)
           }else if(!draft.length&&!this.sentDraft)return
         }
@@ -3039,7 +4935,6 @@ class BoardStream {
     },35)
   }
 }
-
 async function mirrorTest(plugin){
   const endpoint=()=>({app:plugin.app,boards:new Map()})
   const writer=endpoint(),viewer=endpoint()
@@ -3052,7 +4947,8 @@ async function mirrorTest(plugin){
   }
   const first=uid(),second=uid()
   const a=board(writer,first),b=board(viewer,first)
-  const c=board(writer,second),d=board(viewer,second)
+  board(writer,second)
+  const d=board(viewer,second)
   a.lines=[{id:uid(),color:colors[0],points:[[20,20],[90,80]],width:4}]
   const tx=new Mirror(a,true),rx=new Mirror(b,false)
   let timer
@@ -3060,7 +4956,7 @@ async function mirrorTest(plugin){
     await rx.remote(await tx.local())
     await tx.remote(await rx.local())
     await new Promise((resolve,reject)=>{
-      timer=setTimeout(()=>reject(Error(t('本机双端连接超时'))),10000)
+      timer=window.setTimeout(()=>reject(Error(t('本机双端连接超时'))),10000)
       a.sync=()=>{a.pending=[];a.render()}
       const check=()=>{
         if(rx.closed||!b.mirror?.lines||!d.mirror?.lines)return
@@ -3071,11 +4967,10 @@ async function mirrorTest(plugin){
       b.views.add({draw:check})
       d.views.add({draw:check})
     })
-  }finally{clearTimeout(timer);tx.stop();rx.stop()}
+  }finally{window.clearTimeout(timer);tx.stop();rx.stop()}
 }
 async function diagnose(plugin){
-  const el=document.body.createDiv()
-  el.style.cssText='position:fixed;left:-3000px;width:800px;top:0'
+  const el=currentDoc().body.createDiv({cls:'ii-diagnostic'})
   const board=new Board(Object.assign(Object.create(plugin),{options:{...defaults,live:plugin.options.live}}),uid())
   board.diagnostic=true
   board.sync=()=>{}
@@ -3098,12 +4993,13 @@ async function diagnose(plugin){
     draw('pen',[[10,10],[30,30]])
     check(!board.lines.length,t('阅读防误触'))
     panel.edit.click()
-    check(panel.prefs.mode===(panel.tablet?'pen':'select'),tr('默认工具','Default tool'))
+    check(panel.prefs.mode==='select',tr('默认工具','Default tool'))
     check(!panel.bar.hidden&&panel.launcher.hidden,t('展开菜单'))
     check(panel.row.previousElementSibling===panel.viewport&&panel.row.contains(panel.palette)&&
       panel.row.contains(panel.inkGroup)===panel.tablet&&panel.bar.contains(panel.shapeGroup)!==panel.tablet,
       tr('工具栏位置','Toolbar placement'))
     if(panel.tablet){
+      panel.tools.get('pen').click()
       panel.widthButtons[2].click()
       check(panel.prefs.width===8&&panel.widthButtons[2].offsetWidth>=44,tr('笔粗直选','Quick width'))
       panel.widthButtons[1].click()
@@ -3232,10 +5128,11 @@ async function diagnose(plugin){
       result+=t('、WebRTC 双端收发')+(chinese?'与多画板并行':' and simultaneous boards')
     }
     new Notice('Sketchleaf '+plugin.manifest.version+t(' 自检通过 · ')+result,12000)
+    return result
   }catch(e){new Notice(t('Sketchleaf 自检失败 · ')+e.message,15000);console.error(e)}
   finally{panel.unload();el.remove()}
 }
-const defaults=Object.freeze({paper:0,ink:0,width:4,pressure:true,straighten:true,autoResume:true,openNew:true,live:true})
+const defaults=Object.freeze({paper:0,ink:0,width:4,pressure:true,straighten:true,autoResume:false,openNew:true,live:true})
 function readOptions(raw){
   const data={...defaults}
   for(const k of Object.keys(defaults)){
@@ -3247,13 +5144,30 @@ function readOptions(raw){
 class SketchleafSettings extends PluginSettingTab {
   constructor(plugin){super(plugin.app,plugin);this.plugin=plugin}
   hide(){this.plugin.refreshSession=null}
+  refreshControls(){
+    if(typeof this.update==='function')this.update()
+    else this.display()
+  }
+  // Both the legacy tab and the searchable settings renderer use the same rows.
   display(){
-    const el=this.containerEl,p=this.plugin
+    const el=this.containerEl
     el.empty()
-    el.classList.add('ii-device-settings')
-    const label=(cn,en)=>chinese?cn:en
-    const heading=(cn,en)=>new Setting(el).setName(label(cn,en)).setHeading()
-    const item=(cn,en,desc,help)=>new Setting(el).setName(label(cn,en)).setDesc(label(desc,help))
+    for(const group of this.getSettingDefinitions()){
+      new Setting(el).setName(group.heading).setHeading()
+      for(const row of group.items)row.render(new Setting(el).setName(row.name).setDesc(row.desc||''))
+    }
+  }
+  getSettingDefinitions(){
+    const p=this.plugin,label=tr,groups=[]
+    const heading=(cn,en)=>groups.push({type:'group',heading:label(cn,en),items:[]})
+    const item=(cn,en,desc,help)=>{
+      const row={name:label(cn,en),desc:label(desc,help)}
+      groups.at(-1).items.push(row)
+      return {
+        addToggle:fn=>{row.render=setting=>{setting.addToggle(fn)}},
+        addDropdown:fn=>{row.render=setting=>{setting.addDropdown(fn)}}
+      }
+    }
     const toggle=(key,...args)=>item(...args).addToggle(c=>c.setValue(p.options[key]).onChange(value=>p.update({[key]:value})))
     const pick=(key,choices,...args)=>item(...args).addDropdown(c=>{
       for(const [value,title] of Object.entries(choices))c.addOption(value,title)
@@ -3262,11 +5176,21 @@ class SketchleafSettings extends PluginSettingTab {
     heading('本机操作','Input on this device')
     item('操作模式','Input mode','仅保存在本机。电脑支持快捷键和鼠标中键，平板用笔绘图，单指平移，双指缩放。','Local only. Desktop adds shortcuts and middle drag. Draw with a pen on tablets. Drag with one finger and pinch to zoom.').addDropdown(c=>{
       c.addOption('auto',label('自动识别','Automatic')).addOption('desktop',label('电脑 · 鼠标和键盘','Desktop · Mouse and keyboard')).addOption('tablet',label('平板 · 手指和笔','Tablet · Touch and pen'))
-      c.setValue(profileName(p)).onChange(mode=>{setInput(p,profileKey,mode);this.display()})
+      c.setValue(profileName(p)).onChange(mode=>{setInput(p,profileKey,mode);this.refreshControls()})
     })
-    if(p.inputTablet)item('加强防误触','Enhanced palm rejection','画笔和荧光笔模式下，画布只接受笔输入。切换到手掌工具可用手指平移和缩放。仅保存在本机。','Ignore finger gestures on the canvas with the pen or highlighter selected. Switch to the hand tool to pan and pinch. Local to this device.').addToggle(c=>{
-      c.setValue(localInput(p,palmKey)==='yes').onChange(on=>setInput(p,palmKey,on?'yes':'no'))
+    item('画布外观','Canvas appearance','仅保存在本机。深色画布仅调整屏幕显示，保存的 SVG 文件仍保持浅色纸张配色，便于导出和打印。','Local only. Dark canvas adapts on-screen colors while keeping saved SVG files light-paper friendly.').addDropdown(c=>{
+      c.addOption('auto',label('跟随 Obsidian 主题','Follow Obsidian theme')).addOption('light',label('浅色纸张','Light paper')).addOption('dark',label('深色画布','Dark canvas'))
+      c.setValue(canvasThemeName(p)).onChange(mode=>setInput(p,canvasThemeKey,mode))
     })
+    if(p.inputTablet){
+      item('平板工具栏位置','Tablet dock position','仅保存在本机。右手持笔推荐放在左侧，便于左手拇指切换工具并防止手掌误触底部。','Local only. Left dock is ideal for right-handed Apple Pencil use and keeps the bottom edge clear for your palm.').addDropdown(c=>{
+        c.addOption('bottom',label('底部居中','Bottom')).addOption('left',label('左侧悬浮（右手持笔推荐）','Left side (right-handed)')).addOption('right',label('右侧悬浮（左手持笔推荐）','Right side (left-handed)'))
+        c.setValue(padDockPos(p)).onChange(pos=>setInput(p,dockPosKey,pos))
+      })
+      item('加强防误触','Enhanced palm rejection','画笔和荧光笔模式下，画布只接受笔输入。切换到手掌工具可用手指平移和缩放。仅保存在本机。','Ignore finger gestures on the canvas with the pen or highlighter selected. Switch to the hand tool to pan and pinch. Local to this device.').addToggle(c=>{
+        c.setValue(localInput(p,palmKey)==='yes').onChange(on=>setInput(p,palmKey,on?'yes':'no'))
+      })
+    }
     heading('画板默认值','Board defaults')
     pick('paper',papers,'纸张','Paper','单独换过纸张的画板会保留原来的选择。','Boards with a local paper override keep it.')
     pick('ink',pens,'画笔颜色','Pen color','重新打开画板后生效。','Applies when you reopen a board.')
@@ -3277,7 +5201,28 @@ class SketchleafSettings extends PluginSettingTab {
     if(p.inputTablet)toggle('autoResume','擦完自动返回','Resume after erasing','触控笔擦除后回到上一个工具。','Return to the previous tool after a successful pen erase.')
     toggle('straighten','停笔拉直','Hold to straighten','直线附近停笔约半秒后自动拉直。','Pause at the end of a nearly straight stroke for half a second.')
     heading('跨设备','Devices')
-    toggle('live','双向实时编辑','Live editing','本机开关。所有画板自动参与，扫码设备保存。关闭保留配对，重新开启即尝试连接。','All boards sync automatically. The scanner saves. Turn back on to reconnect.')
+    toggle('live','双向实时编辑','Live editing','点完成后发送本机草稿，由扫码设备保存。关闭保留配对。','Tap Done to send local edits. The scanning device saves. Turning this off keeps the pairing.')
+    groups.at(-1).items.push({
+      name:tr('配对与维护','Pairing and maintenance'),
+      aliases:['Cloudflare','QR','WebRTC','Diagnostics','Reset','自检','重置','配对','自动重连'],
+      render:setting=>{
+        setting.settingEl.classList.add('ii-settings-host')
+        // Obsidian can reuse the row when update() refreshes the search index.
+        setting.settingEl.querySelector(':scope > .ii-device-settings')?.remove()
+        const el=setting.settingEl.createDiv({cls:'ii-device-settings'})
+        this.renderDevices(el)
+        const refresh=p.refreshSession
+        return ()=>{
+          el.remove()
+          if(p.refreshSession===refresh)p.refreshSession=null
+        }
+      }
+    })
+    return groups
+  }
+  renderDevices(el){
+    const p=this.plugin,label=tr
+    const item=(cn,en,desc,help)=>new Setting(el).setName(label(cn,en)).setDesc(label(desc,help))
     const section=(cn,en)=>{
       const box=el.createEl('details',{cls:'ii-settings-more'})
       box.createEl('summary').textContent=label(cn,en)
@@ -3298,12 +5243,43 @@ class SketchleafSettings extends PluginSettingTab {
     const reconnect=new Setting(more).setName(label('自动重连','Reconnect automatically')).addToggle(btn=>{
       auto=btn.onChange(value=>{
         if(p.device)remember(p,{...p.device,auto:value})
-        if(!value)clearTimeout(p.reconnect)
+        if(!value)window.clearTimeout(p.reconnect)
       })
     })
     const forget=new Setting(more).setName(label('更换设备','Change device'))
       .setDesc(label('移除前请先确认改动已保存。','Wait for saved changes before removing.'))
       .addButton(btn=>btn.setButtonText(label('移除配对','Forget')).onClick(()=>disconnect(p,true)))
+    const canConfigure=!!require('obsidian').Platform?.isDesktopApp&&!!p.app.secretStorage
+    if(canConfigure){
+      let origin,key
+      const config=new Setting(more).setName(label('私有中继','Private relay'))
+        .setDesc(label('可选。输入自己的 Worker 地址及密钥，保存在 Obsidian 密钥存储。请先断开连接。','Optional. Disconnect first. Save your Worker origin and key in Obsidian secret storage.'))
+      config.settingEl.classList.add('ii-relay-fields')
+      const files=config.settingEl.createEl('input',{attr:{type:'file',multiple:''}})
+      files.hidden=true
+      files.onchange=async()=>{
+        const selected=Array.from(files.files)
+        files.value=''
+        try{
+          const imported=await readRelayFiles(selected,origin.getValue().trim())
+          if(!config.settingEl.isConnected)return
+          origin.setValue(imported.origin)
+          key.setValue(imported.secret)
+          new Notice(label('已读取旧配置。核对地址后点保存中继。','Check the imported origin, then select Save relay.'))
+        }catch{new Notice(label('请选择 origin 和 signal.json，或先填写地址再选 signal.json','Choose origin and signal.json together, or enter the origin and select signal.json'))}
+      }
+      config.addText(c=>{origin=c.setPlaceholder('https://…workers.dev').setValue(p.owner?.origin||p.device?.cloud||'')})
+        .addText(c=>{key=c.setPlaceholder('SIGNAL_KEY');c.inputEl.type='password';c.inputEl.autocomplete='off'})
+        .addButton(c=>c.setButtonText(label('导入旧配置','Import files')).onClick(()=>files.click()))
+        .addButton(c=>c.setButtonText(label('保存中继','Save relay')).onClick(()=>{
+          try{
+            saveRelay(p,origin.getValue().trim(),key.getValue().trim())
+            key.setValue('')
+            this.refreshControls()
+            new Notice(label('已保存私有中继','Private relay saved'))
+          }catch{new Notice(label('请断开连接，核对中继地址、64 位十六进制密钥和密钥存储','Disconnect and check the origin, 64-digit hex key and secret storage'))}
+        }))
+    }
     const cloud=p.owner&&new Setting(more).setName(label('Cloudflare 快速配对','Cloudflare pairing'))
       .setDesc(label('关闭后通过仓库同步连接信息。','Turn off to use vault signaling.'))
       .addToggle(c=>c.setValue(useWorker(p)).onChange(on=>p.app.saveLocalStorage('sketchleaf:vault-only',on?'no':'yes')))
@@ -3312,40 +5288,99 @@ class SketchleafSettings extends PluginSettingTab {
       const mobile=!!require('obsidian').Platform?.isMobile
       device.settingEl.hidden=!enabled
       companion.settingEl.hidden=!enabled||!session?.paired||!session.sender||!!p.companion
-      more.hidden=!enabled||(!paired&&(!cloud||active))
+      more.hidden=!enabled||(!paired&&!canConfigure&&(!cloud||active))
       reconnect.settingEl.hidden=forget.settingEl.hidden=!paired
       if(cloud)cloud.settingEl.hidden=paired||active
       auto.setValue(!!p.device?.auto)
       primary.buttonEl.hidden=mobile&&!paired&&!active
       primary.setButtonText(active?(session?.paired?label('断开','Disconnect'):label('取消','Cancel')):
         paired?label('连接','Connect'):label('显示二维码','Show QR'))
+      const peer=peerDetail(session)
+      const compatNote=session?.paired&&!session.peerInfo?.decimal?label(' · 对端为旧版，已启用兼容模式',' · Legacy peer compatibility active'):''
       const state=p.link?.status||(session?.paired?
-        label('已连接 · 全部画板自动同步','Connected · All boards sync automatically'):
+        label('已连接 · '+peer+' · 全部画板自动同步'+compatNote,'Connected · '+peer+' · All boards sync automatically'+compatNote):
         active?label('正在连接…','Connecting…'):paired?label('已配对 · 未连接','Paired · Offline'):
         mobile?label('用相机扫描 Mac 上的二维码。','Scan the QR on Mac with Camera.'):
         label('两端打开同一仓库，连接同一 Wi-Fi 后扫码。','Scan on the same Wi-Fi with the same vault open.'))
+      device.settingEl.dataset.conn=session?.paired?'connected':active?'connecting':paired?'offline':'unpaired'
       device.setDesc(state)
     }
     p.refreshSession()
     const maintenance=section('自检与重置','Diagnostics and reset')
     const utility=(cn,en,desc,help)=>new Setting(maintenance).setName(label(cn,en)).setDesc(label(desc,help))
-    utility('恢复默认设置','Restore defaults','保留所有笔迹和单张画板的纸张选择。','Keep drawings and individual paper choices.').addButton(c=>c.setButtonText(label('恢复默认','Reset')).onClick(async()=>{
-      await p.update(defaults)
-      this.display()
+    utility('恢复默认设置','Restore defaults','保留笔迹、单张画板纸张和联网偏好。','Keep drawings, paper overrides and connection preferences.').addButton(c=>c.setButtonText(label('恢复默认','Reset')).onClick(async()=>{
+      await p.update({...defaults,live:p.options.live})
+      this.refreshControls()
     }))
     utility('画板功能自检','Run diagnostics','使用临时画板测试绘图和本机双向连接。','Tests a temporary board and two local peers.').addButton(c=>c.setButtonText(label('运行自检','Run checks')).onClick(async()=>{
       c.setDisabled(true)
-      try{await diagnose(p)}finally{c.setDisabled(false)}
+      try{await p.runDiagnostics()}finally{c.setDisabled(false)}
     }))
   }
 }
 module.exports=class Sketchleaf extends Plugin {
+  runDiagnostics(){return diagnose(this)}
+  updateStatusBar(){
+    const el=this.statusBarEl
+    if(!el)return
+    const session=this.session,active=!!session||!!this.link,paired=!!this.device
+    const show=!!this.options?.live&&(active||paired)
+    el.hidden=!show
+    if(!show)return
+    const state=session?.paired?'connected':active?'connecting':'offline'
+    el.dataset.conn=state
+    const peer=peerLabel(session)
+    const text=state==='connected'?tr('Sketchleaf · 已连接 '+peer,'Sketchleaf · '+peer):
+      state==='connecting'?tr('Sketchleaf · 连接中…','Sketchleaf · Connecting…'):
+      tr('Sketchleaf · 未连接','Sketchleaf · Offline')
+    el.textContent=''
+    el.createEl('span',{cls:'ii-status-dot'})
+    el.createEl('span').textContent=text
+    el.title=state==='connected'?tr('已连接 '+peerDetail(session)+' · 点击管理或断开','Connected to '+peerDetail(session)+' · Click to manage'):
+      state==='connecting'?(this.link?.status||tr('正在连接…','Connecting…')):
+      tr('已配对（未连接）· 点击重连或管理','Paired (offline) · Click to reconnect')
+  }
+  showConnectionMenu(e){
+    const Menu=require('obsidian').Menu
+    if(!Menu){
+      if(this.session||this.link)disconnect(this)
+      else if(this.device)connectDevice(this,this.device)
+      return
+    }
+    const menu=new Menu()
+    const session=this.session,active=!!session||!!this.link,paired=!!this.device
+    const summary=session?.paired?tr('已连接：'+peerDetail(session),'Connected: '+peerDetail(session)):
+      active?(this.link?.status||tr('正在连接…','Connecting…')):
+      paired?tr('已配对 · 当前未连接','Paired · Offline'):tr('未配对设备','Not paired')
+    menu.addItem(item=>item.setTitle(summary).setDisabled(true))
+    menu.addSeparator()
+    if(session?.paired){
+      if(session.sender&&!this.companion)menu.addItem(item=>item.setTitle(tr('进入伴随模式','Start companion')).setIcon('tablet').onClick(()=>session.accompany()))
+      menu.addItem(item=>item.setTitle(tr('断开连接（两端同时断开）','Disconnect both devices')).setIcon('unplug').onClick(()=>disconnect(this)))
+    }else if(active){
+      menu.addItem(item=>item.setTitle(tr('取消连接','Cancel connection')).setIcon('x').onClick(()=>disconnect(this)))
+    }else if(paired){
+      menu.addItem(item=>item.setTitle(tr('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
+    }else{
+      menu.addItem(item=>item.setTitle(tr('显示配对二维码','Show pairing QR')).setIcon('qr-code').onClick(()=>deviceDialog(this)))
+    }
+    if(paired)menu.addItem(item=>item.setTitle(tr('移除配对','Forget device')).setIcon('trash-2').onClick(()=>disconnect(this,true)))
+    menu.addItem(item=>item.setTitle(tr('打开 Sketchleaf 设置','Open Sketchleaf settings')).setIcon('settings').onClick(()=>{
+      const settings=this.app.setting
+      if(!settings?.open||!settings.openTabById)return new Notice(tr('请打开设置 → Sketchleaf','Go to Settings → Sketchleaf'))
+      settings.open()
+      settings.openTabById(this.manifest.id)
+    }))
+    if(e?.clientX!==undefined)menu.showAtMouseEvent(e)
+    else menu.showAtPosition({x:window.innerWidth-20,y:window.innerHeight-36})
+  }
   async update(patch){
     const wasLive=this.options.live
     this.options=readOptions({...this.options,...patch})
     if(!this.options.live)disconnect(this)
     else if(!wasLive&&this.device)connectDevice(this,this.device)
     this.refreshSession?.()
+    this.updateStatusBar()
     for(const b of this.boards.values()){
       b.render()
     }
@@ -3353,7 +5388,7 @@ module.exports=class Sketchleaf extends Plugin {
     if(this.app.saveLocalStorage)try{
       this.app.saveLocalStorage('sketchleaf:live',String(snapshot.live))
       delete snapshot.live
-    }catch{}
+    }catch{ /* The live preference remains in the plugin settings as a fallback. */ }
     this.saving=Promise.resolve(this.saving).then(()=>this.saveData(snapshot)).catch(()=>{
       new Notice(chinese?'设置未保存，请检查仓库写入权限。':'Could not save settings. Check vault write access.')
     })
@@ -3370,10 +5405,16 @@ module.exports=class Sketchleaf extends Plugin {
     try{
       const live=this.app.loadLocalStorage('sketchleaf:live')
       if(live==='true'||live==='false')this.options.live=live==='true'
-    }catch{}
+    }catch{ /* Keep the saved plugin preference. */ }
     this.inputTablet=tabletMode(this)
-    this.owner=loadOwner()
+    this.owner=loadOwner(this.app)
     this.device=localDevice(this)
+    if(this.addStatusBarItem){
+      this.statusBarEl=this.addStatusBarItem()
+      this.statusBarEl.classList.add('ii-statusbar','mod-clickable')
+      this.statusBarEl.addEventListener('click',e=>this.showConnectionMenu(e))
+      this.updateStatusBar()
+    }
     this.registerObsidianProtocolHandler?.('sketchleaf-pair',args=>deviceDialog(this,args))
     if(this.options.live&&this.device?.auto)connectDevice(this,this.device)
     this.addSettingTab(new SketchleafSettings(this))
@@ -3401,6 +5442,9 @@ module.exports=class Sketchleaf extends Plugin {
       } catch(e){new Notice(t('画板插入失败 · ')+e.message)}
     }
     this.addCommand({id:'insert',name:t('插入画板'),editorCallback:insert})
+    this.registerEvent(this.app.workspace.on('css-change',()=>{
+      for(const board of this.boards.values())for(const view of board.views){view.inkLayer=null;view.draw()}
+    }))
     this.registerEvent(this.app.workspace.on('editor-menu',(menu,editor)=>menu.addItem(item=>item.setTitle(t('插入画板')).setIcon('pen-tool').onClick(()=>insert(editor)))))
     const render=legacy=>(source,el,ctx)=>{
       const id=source.trim()
@@ -3416,15 +5460,16 @@ module.exports=class Sketchleaf extends Plugin {
     const refresh=file=>this.boards.get(file.path)?.sync()
     for(const event of ['create','modify','delete'])this.registerEvent(vault.on(event,refresh))
     this.registerEvent(vault.on('rename',(file,old)=>{this.boards.get(old)?.sync();refresh(file)}))
-    this.registerDomEvent(document,'visibilitychange',()=>{
-      if(!document.hidden&&this.options.live&&this.device?.auto&&!this.offline)connectDevice(this,this.device)
+    const mainDoc=window.document
+    this.registerDomEvent(mainDoc,'visibilitychange',()=>{
+      if(!mainDoc.hidden&&this.options.live&&this.device?.auto&&!this.offline)connectDevice(this,this.device)
       for(const board of this.boards.values()){
-        if(document.hidden) for(const view of board.views){
+        if(mainDoc.hidden) for(const view of board.views){
           view.clearGesture()
           if(view.active?.mode==='pen'||view.active?.mode==='marker')view.finish()
           else view.abort()
         }
-        if(!document.hidden||board.inkTimer)board.sync()
+        if(!mainDoc.hidden||board.inkTimer)board.sync()
       }
     })
   }

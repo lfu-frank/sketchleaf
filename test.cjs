@@ -77,10 +77,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
           registerEvent(){}
           registerDomEvent(){}
           addCommand(c){this.command=c}
+          addStatusBarItem(){return document.body.createDiv()}
           registerMarkdownCodeBlockProcessor(k,p){if(k==="sketchleaf")this.processor=p;else this.legacy=p}
         },
         MarkdownRenderChild:class{constructor(el){this.containerEl=el}load(){this.onload()}unload(){this.onunload()}},
-        TFile,setIcon(){},Notice:class{constructor(s){if(s.startsWith("恢复副本已保存到仓库根目录"))return;if(!s.includes("自检通过")&&!["已退出实时预览，显示本机 SVG","连接已断开","设备已连接","连接已结束"].includes(s))throw Error(s)}}
+        TFile,setIcon(){},Notice:class{constructor(s){if(s.startsWith("恢复副本已保存到仓库根目录"))return;if(!s.includes("自检通过")&&!["已退出实时预览，显示本机 SVG","连接已断开","设备已连接","连接已结束","对端已断开连接","对端已移除配对"].includes(s))throw Error(s)}}
       })
     })
     await page.addScriptTag({content:fs.readFileSync(asset('main.js'),'utf8')})
@@ -143,14 +144,14 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       stream.supportsDraft=true
       stream.publish(true)
       await flush()
-      if(!packets[1].draftOnly||packets[1].lines||packets[1].draft[0].id!==live.id)throw Error('draft packet')
+      if(packets.length!==1||packets[0].draft.length)throw Error('local pen leaked')
       stream.publish(true)
       stream.publish()
       await flush()
-      if(!packets[2].lines)throw Error('draft replaced snapshot')
+      if(!packets[1].lines||packets[1].draft.length)throw Error('draft replaced snapshot')
       const rx=new BoardStream({plugin:b.plugin,sender:false,channel},b.path)
       rx.lines=b.lines
-      rx.receive(packets[1])
+      rx.receive({draftOnly:true,draft:[live]})
       if(rx.draft[0].id!==live.id||rx.lines!==b.lines)throw Error('draft replaced board')
       const far={...stroke(),points:[[500,500],[700,700]]}
       if(cut(far,[[0,0]],12)||cut(far,[[600,600]],12)?.length!==2)throw Error('eraser bounds')
@@ -166,10 +167,49 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       const recovered=await open()
       if(encode(recovered.lines)!==encode([other,added,next,last]))throw Error('missing second batch')
       const before=writes
+      recovered.plugin.options={live:true}
+      recovered.plugin.device={queueId:uid()}
+      const local=stroke()
+      recovered.edit({remove:[other],add:[local]})
+      const reopened=await open()
+      if(writes!==before||!reopened.localDraft||reopened.lines.some(l=>l.id===other.id)||reopened.lines.at(-1).id!==local.id||decode(f.data).at(-1).id===local.id)throw Error('draft recovery')
+      reopened.submit()
+      await tick()
+      if(storage.get(reopened.draftKey)||decode(f.data).at(-1).id!==local.id)throw Error('draft commit')
       storage.set(b.recoveryKey,'invalid')
       const damaged=await open()
-      if(!damaged.error||damaged.ready||writes!==before||storage.get(b.recoveryKey)!=='invalid')throw Error('damaged journal overwritten')
+      if(!damaged.error||damaged.ready||writes!==before+1||storage.get(b.recoveryKey)!=='invalid')throw Error('damaged journal overwritten')
     })
+    await page.evaluate(async()=>{
+      const line={id:uid(),color:colors[0],width:2,points:[[2,3],[3,4]]}
+      const reject=fn=>{try{fn()}catch{return}throw Error('invalid frame or relay accepted')}
+      for(const lines of [[line,line],[{...line,id:'bad'}],[{...line,link:'untrusted'}]]){
+        reject(()=>parseFrame({height:640,lines}))
+        reject(()=>validateEdit({op:uid(),remove:[],add:lines}))
+      }
+      const path=pathOf(uid()),board={views:new Set(),pending:[]}
+      const stream=new BoardStream({plugin:{boards:new Map([[path,board]])},sender:false},path)
+      stream.subscription=uid()
+      stream.wireLines=[line];stream.revision=1
+      reject(()=>stream.receive({subscription:stream.subscription,height:640,lines:[line],splice:{start:1,remove:0,revision:1}}))
+      if(stream.revision!==1||stream.wireLines.length!==1)throw Error('corrupt splice modified board')
+      const secrets=new Map(),p={app:{secretStorage:{getSecret:k=>secrets.get(k),setSecret:(k,v)=>secrets.set(k,v)}}}
+      const origin='https://example.unit.workers.dev',key=randomSecret()
+      reject(()=>saveRelay(p,'https://invalid.example',key))
+      reject(()=>saveRelay(p,origin,'invalid'))
+      const config=new File([JSON.stringify({SIGNAL_KEY:key})],'signal.json')
+      const imported=await readRelayFiles([config,new File([origin],'origin')],'')
+      if(imported.secret!==key||imported.origin!==origin||(await readRelayFiles([config],origin)).secret!==key)throw Error('legacy relay import')
+      saveRelay(p,origin,key)
+      const base=window.require
+      try{
+        window.require=name=>({...base(name),Platform:{isDesktopApp:true}})
+        if(loadOwner(p.app)?.secret!==key)throw Error('relay recovery')
+        window.require=name=>({...base(name),Platform:{isDesktopApp:false}})
+        if(loadOwner(p.app))throw Error('relay secret on mobile')
+      }finally{window.require=base}
+    })
+    console.log('PASS validated snapshots, splices and private relay storage')
     console.log('PASS local recovery, retry, concurrent SVG changes, session isolation and compatible draft packets')
     await page.evaluate(async()=>{
       const plugin=new module.exports()
@@ -179,6 +219,12 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       el.empty=()=>el.replaceChildren()
       plugin.tab.display()
       const visible=()=>Array.from(el.querySelectorAll('button')).filter(b=>b.offsetWidth&&!b.closest('details:not([open])')).map(b=>b.textContent).join()
+      const host=el.querySelector('.ii-settings-host')
+      const row=plugin.tab.getSettingDefinitions().at(-1).items.at(-1)
+      const cleanup=row.render({settingEl:host})
+      row.render({settingEl:host})
+      cleanup()
+      if(host.querySelectorAll('.ii-device-settings').length!==1||!plugin.refreshSession)throw Error('duplicate device settings or stale cleanup')
       if(visible()!=='显示二维码'||el.innerText.includes('伴随模式'))throw Error('unpaired UI '+visible())
       plugin.device={sender:false,auto:true}
       plugin.refreshSession()
@@ -200,6 +246,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       copied.saved=plugin.saved
       await copied.onload()
       if(copied.options.width!==8||copied.options.live||copied.options.paper!==2)throw Error('Persistence')
+      el.empty=()=>el.replaceChildren()
+      plugin.tab.display()
+      Array.from(el.querySelectorAll('button')).find(b=>b.textContent==='恢复默认').click()
+      await plugin.saving
+      if(plugin.options.live||plugin.options.width!==4)throw Error('reset changed offline preference')
       await plugin.update(defaults)
       let block
       await plugin.command.editorCallback({getCursor:()=>({line:0,ch:0}),getValue:()=>'',replaceRange:s=>block=s,setCursor:p=>{if(p.line!==block.split('\n').length-1)throw Error('cursor')}})
@@ -267,6 +318,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
     assert.ok(await page.evaluate(()=>view.x<0&&view.y<0&&!view.board.lines.length))
     await click('适应全部')
+    await click('画笔')
     // Two small palm contacts may be mistaken for a pinch before pen down.
     await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:315,y:245,id:1},{x:370,y:255,id:2}]})
     await pen(120,185)
@@ -283,7 +335,8 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       b.sync=()=>{}
       const p=new Panel(document.body,b)
       p.load()
-      p.edit.click()
+      p.editing=true;p.draw()
+      p.tools.get('pen').click()
       const c=p.canvas,button=p.tools.get('erase')
       // Synthetic pointer IDs are not registered with the browser's capture API.
       c.setPointerCapture=button.setPointerCapture=()=>{}
@@ -334,6 +387,60 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       p.unload()
     })
     console.log('PASS stylus priority over pinch and toolbar, interrupted ink, palm rejection and hand tool')
+    await page.getByRole('button',{name:'完成编辑',exact:true}).tap()
+    for(let i=0;i<2;i++){
+      await page.getByRole('button',{name:'编辑画板',exact:true}).tap()
+      await page.waitForSelector('dialog.ii-dialog[open]')
+      assert.ok(await page.evaluate(()=>{
+        const r=view.dialog.getBoundingClientRect(),c=view.child.canvas.getBoundingClientRect()
+        return !view.editing&&view.child.prefs.mode==='select'&&r.width>=innerWidth-1&&r.height>=innerHeight-1&&c.width>innerWidth*.75&&c.right<=innerWidth+1
+      }))
+      await page.locator('dialog.ii-dialog .ii-done').tap()
+      await page.waitForSelector('dialog.ii-dialog',{state:'detached'})
+      assert.ok(await page.evaluate(()=>!view.editing&&!view.child&&view.board.views.size===1))
+    }
+    console.log('PASS repeated tablet expand, collapse and done by touch')
+    await page.evaluate(()=>{
+      const tap=(btn,id,kind='pen',cancel=false)=>{
+        const r=btn.getBoundingClientRect()
+        for(const type of ['pointerdown',cancel?'pointercancel':'pointerup']){
+          btn.dispatchEvent(new PointerEvent(type,{pointerType:kind,pointerId:id,bubbles:true,cancelable:true,
+            clientX:r.left+r.width/2,clientY:r.top+r.height/2}))
+        }
+      }
+      tap(view.edit,701,'touch',true)
+      if(view.dialog)throw Error('cancelled fullscreen tap')
+      const r=view.canvas.getBoundingClientRect()
+      const capture=view.canvas.setPointerCapture
+      view.canvas.setPointerCapture=()=>{}
+      view.canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',pointerId:702,bubbles:true,
+        clientX:r.left+24,clientY:r.top+32}))
+      view.canvas.setPointerCapture=capture
+      tap(view.edit,703)
+      if(!view.dialog?.open||!view.child.editing)throw Error('pen release without click did not expand')
+      // Place a real button directly behind Done at the exact same screen coordinates.
+      const dr=view.child.done.getBoundingClientRect()
+      const behind=document.body.createEl('button')
+      behind.style.cssText='position:fixed;left:'+dr.left+'px;top:'+dr.top+'px;width:'+dr.width+'px;height:'+dr.height+'px;z-index:1'
+      let ghostHits=0
+      behind.onclick=()=>{ghostHits++}
+      tap(view.child.done,704,'touch')
+      if(view.dialog||view.child||view.board.views.size!==1)throw Error('release without click did not collapse')
+      // Simulate iPadOS follow-up ghost mousedown/mouseup/click landing on the button behind Done.
+      for(const type of ['mousedown','mouseup','click']){
+        behind.dispatchEvent(new MouseEvent(type,{clientX:dr.left+dr.width/2,clientY:dr.top+dr.height/2,detail:1,bubbles:true,cancelable:true}))
+      }
+      if(ghostHits)throw Error('ghost click hit button behind Done')
+      // A fresh user tap on that button afterward must still work.
+      behind.dispatchEvent(new PointerEvent('pointerdown',{pointerType:'touch',pointerId:799,clientX:dr.left+dr.width/2,clientY:dr.top+dr.height/2,bubbles:true,cancelable:true}))
+      behind.dispatchEvent(new MouseEvent('click',{clientX:dr.left+dr.width/2,clientY:dr.top+dr.height/2,detail:1,bubbles:true,cancelable:true}))
+      if(ghostHits!==1)throw Error('fresh tap after Done was blocked')
+      behind.remove()
+      tap(view.edit,705);tap(view.child.done,706)
+      if(view.editing)throw Error('pen release did not finish')
+      view.editing=true;view.draw()
+    })
+    console.log('PASS Pencil and finger release without click, cancelled tap and resting touch')
     await page.evaluate(async()=>{
       const f=Object.assign(new TFile(),{data:encode([])})
       let writes=0
@@ -346,7 +453,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       const p=new Panel(document.body,b)
       p.load()
       await Promise.resolve()
-      p.edit.click()
+      p.editing=true;p.draw()
       p.paper=3
       p.prefs.mode='pen'
       const c=p.canvas,r=c.getBoundingClientRect()
@@ -359,10 +466,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       if(p.active)throw Error('hover drew ink')
       c.dispatchEvent(point('pointerdown',100))
       p.paint()
-      const visible=()=>p.ctx.getImageData(198,238,4,4).data.some((v,i)=>i%4===3&&v>0)
-      if(!visible())throw Error('first point missing on repaint')
+      const hasInk=ctx=>ctx.getImageData(198,238,4,4).data.some((v,i)=>i%4===3&&v>0)
+      const visible=()=>hasInk(p.ctx)
+      if(!hasInk(p.liveCtx)||visible())throw Error('first point not isolated on live layer')
       c.dispatchEvent(point('lostpointercapture',0,0))
-      if(!visible()||b.lines.length!==1)throw Error('lost pressure dot')
+      if(!visible()||hasInk(p.liveCtx)||b.lines.length!==1)throw Error('lost pressure dot')
       c.dispatchEvent(point('pointermove',140))
       const move=point('pointermove',154)
       Object.defineProperty(move,'getCoalescedEvents',{value:()=>[point('pointermove',145)]})
@@ -391,9 +499,646 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       p.unload()
     })
     console.log('PASS 42 pen-only strokes, pressure dots, hover, missing down, coalesced samples and batched SVG')
+    await page.evaluate(async()=>{
+      const f=Object.assign(new TFile(),{data:encode([])})
+      const parent=view.board.plugin
+      const plugin={boards:new Map(),inputTablet:true,options:{...parent.options,pressure:true,straighten:false},
+        app:{...parent.app,vault:{getAbstractFileByPath:()=>f,read:async()=>f.data,
+          process:async(file,fn)=>file.data=fn(file.data)}}}
+      const b=new Board(plugin,uid())
+      plugin.boards.set(b.path,b)
+      const p=new Panel(document.body,b)
+      p.load()
+      await Promise.resolve()
+      p.editing=true;p.draw()
+      p.prefs.mode='pen'
+      const c=p.canvas,r=c.getBoundingClientRect()
+      c.setPointerCapture=c.releasePointerCapture=()=>{}
+      c.hasPointerCapture=()=>false
+      const pt=(type,x,y,opts={})=>new PointerEvent(type,{
+        pointerId:1,pointerType:'pen',button:0,buttons:type==='pointerup'?0:1,pressure:type==='pointerup'?0:.4,
+        clientX:r.left+x*r.width/1200,clientY:r.top+y*r.height/640,bubbles:true,cancelable:true,...opts
+      })
+      // 1. Reused pointerId with async stale lostpointercapture arriving after next letter's pointerdown.
+      c.dispatchEvent(pt('pointerdown',100,120))
+      c.dispatchEvent(pt('gotpointercapture',100,120))
+      c.dispatchEvent(pt('pointermove',120,160))
+      c.dispatchEvent(pt('pointerup',130,180))
+      c.dispatchEvent(pt('pointerdown',160,120))
+      c.dispatchEvent(pt('lostpointercapture',0,0,{buttons:0,pressure:0}))
+      if(!p.active||p.active.pid!==1)throw Error('stale lostpointercapture killed next letter')
+      c.dispatchEvent(pt('gotpointercapture',160,120))
+      c.dispatchEvent(pt('pointermove',180,160))
+      c.dispatchEvent(pt('pointerup',190,180))
+      if(b.lines.length!==2)throw Error('reused pointerId letters '+b.lines.length)
+      // 2. Palm tap near previous letter right after pen up must not switch tool to select.
+      const touch=(type,x,y,id=9)=>c.dispatchEvent(new PointerEvent(type,{
+        pointerId:id,pointerType:'touch',button:0,buttons:type==='pointerup'?0:1,width:22,height:22,
+        clientX:r.left+x*r.width/1200,clientY:r.top+y*r.height/640,bubbles:true,cancelable:true
+      }))
+      touch('pointerdown',170,150)
+      touch('pointerup',170,150)
+      if(p.prefs.mode!=='pen'||p.selected.size)throw Error('palm tap switched tool to '+p.prefs.mode)
+      // 3. Dropped pointerdown: pointermove with buttons=0 & pressure>0, or buttons=1 & pressure=0; hover still ignored.
+      c.dispatchEvent(pt('pointermove',220,120,{pointerId:2,buttons:0,pressure:0}))
+      if(p.active)throw Error('hover started stroke')
+      c.dispatchEvent(pt('pointermove',220,120,{pointerId:2,buttons:0,pressure:.35}))
+      c.dispatchEvent(pt('pointermove',240,160,{pointerId:2,buttons:0,pressure:.35}))
+      c.dispatchEvent(pt('pointerup',250,180,{pointerId:2,buttons:0,pressure:0}))
+      if(b.lines.length!==3)throw Error('buttons=0 pressure>0 letter dropped')
+      c.dispatchEvent(pt('pointermove',280,120,{pointerId:3,buttons:1,pressure:0}))
+      c.dispatchEvent(pt('pointermove',300,160,{pointerId:3,buttons:1,pressure:0}))
+      c.dispatchEvent(pt('pointerup',310,180,{pointerId:3,buttons:0,pressure:0}))
+      if(b.lines.length!==4)throw Error('buttons=1 pressure=0 letter dropped')
+      // 4. Dropped pointerup on previous stroke followed by new pointerId pointermove only.
+      c.dispatchEvent(pt('pointerdown',340,120,{pointerId:4}))
+      c.dispatchEvent(pt('pointermove',360,160,{pointerId:4}))
+      c.dispatchEvent(pt('pointermove',400,120,{pointerId:5,buttons:0,pressure:.4}))
+      c.dispatchEvent(pt('pointermove',420,160,{pointerId:5,buttons:0,pressure:.4}))
+      c.dispatchEvent(pt('pointerup',430,180,{pointerId:5,buttons:0,pressure:0}))
+      if(b.lines.length!==6)throw Error('dropped pointerup blocked next letter '+b.lines.length)
+      // 5. Pure stylus TouchEvent fallback when PointerEvents are dropped, plus seamless adoption without duplicate strokes.
+      const touchEv=(type,list,active)=>{
+        const ev=new Event(type,{bubbles:true,cancelable:true})
+        Object.defineProperties(ev,{changedTouches:{value:list},touches:{value:active}})
+        c.dispatchEvent(ev)
+        return ev
+      }
+      const stylus=(id,x,y,force=.4)=>({identifier:id,touchType:'stylus',force,clientX:r.left+x*r.width/1200,clientY:r.top+y*r.height/640})
+      const s1=stylus(31,460,120),s2=stylus(31,480,170)
+      const ts=touchEv('touchstart',[s1],[s1])
+      if(!ts.defaultPrevented||!p.active?.fromTouch)throw Error('stylus touch fallback did not start')
+      touchEv('touchmove',[s2],[s2])
+      touchEv('touchend',[s2],[])
+      if(b.lines.length!==7||p.active)throw Error('stylus touch fallback did not finish')
+      const s3=stylus(32,510,120)
+      touchEv('touchstart',[s3],[s3])
+      c.dispatchEvent(pt('pointerdown',510,120,{pointerId:6}))
+      c.dispatchEvent(pt('pointermove',530,170,{pointerId:6}))
+      c.dispatchEvent(pt('pointerup',540,180,{pointerId:6}))
+      if(b.lines.length!==8||p.active)throw Error('touch adoption duplicated or dropped stroke '+b.lines.length)
+      // 6. Dropped pointerup rescued by stylus touchend.
+      c.dispatchEvent(pt('pointerdown',570,120,{pointerId:7}))
+      c.dispatchEvent(pt('pointermove',590,170,{pointerId:7}))
+      touchEv('touchend',[stylus(33,590,170)],[])
+      if(b.lines.length!==9||p.active)throw Error('stylus touchend did not rescue dropped pointerup')
+      // 7. Stale pen toolbar press without pointerup on root must not block next canvas letter.
+      const penBtn=p.tools.get('pen'),br=penBtn.getBoundingClientRect()
+      penBtn.setPointerCapture=()=>{}
+      penBtn.dispatchEvent(new PointerEvent('pointerdown',{pointerId:80,pointerType:'pen',button:0,buttons:1,
+        clientX:br.left+5,clientY:br.top+5,bubbles:true,cancelable:true}))
+      c.dispatchEvent(pt('pointerdown',620,120,{pointerId:81}))
+      c.dispatchEvent(pt('pointermove',640,170,{pointerId:81}))
+      c.dispatchEvent(pt('pointerup',650,180,{pointerId:81}))
+      if(b.lines.length!==10)throw Error('stale pen toolbar owner blocked canvas '+b.lines.length)
+      p.unload()
+    })
+    console.log('PASS iPad letter-by-letter stylus capture reuse, palm cooldown, buttons=0, touch fallback and stale toolbar recovery')
+    await page.evaluate(async()=>{
+      // Phase 1 checks: 1-decimal SVG round-trip, dual-layer isolation, smooth Bezier pressure, dynamic aspect/HiDPI, HUD overlay.
+      const decStroke={id:uid(),color:colors[0],width:4,widths:[2,5,8,3],points:[[10.5,20.2],[45.3,62.8],[95.7,31.4],[140.1,88.9]]}
+      const intStroke={id:uid(),color:colors[1],width:4,points:[[10,20],[80,90]]}
+      const svg=encode([intStroke,decStroke])
+      const parsed=decode(svg)
+      if(encode(parsed)!==svg||parsed[1].points[0][0]!==10.5||parsed[0].points[0][0]!==10)throw Error('decimal SVG round-trip')
+      parseFrame({height:640,lines:parsed})
+      try{parseFrame({height:640,lines:[{...intStroke,points:[[10.123,20]]}]});throw Error('accepted 3 decimals')}catch(e){if(e.message==='accepted 3 decimals')throw e}
+      const host=document.body.createDiv()
+      host.style.cssText='width:600px'
+      const b=new Board(view.board.plugin,uid())
+      b.ready=true;b.sync=()=>{}
+      const p=new Panel(host,b)
+      p.load()
+      p.editing=true;p.paper=3;p.draw()
+      if(!p.liveCanvas||!p.hud||getComputedStyle(p.liveCanvas).pointerEvents!=='none'||getComputedStyle(p.hud).pointerEvents!=='none')throw Error('dual-layer or HUD missing')
+      // Simulate a 4:3 iPad fullscreen viewport and verify dynamic viewH + synced HiDPI backing store.
+      p.viewport.style.cssText='width:1024px;height:768px;aspect-ratio:auto'
+      p.resizeCanvas();p.paint()
+      if(p.viewW!==1200||p.viewH!==900||p.canvas.width!==p.liveCanvas.width||p.canvas.height!==p.liveCanvas.height||p.canvas.height!==Math.round(p.canvas.width*900/1200))
+        throw Error('dynamic aspect resize '+[p.viewW,p.viewH,p.canvas.width,p.canvas.height])
+      p.stroke(decStroke,decStroke.points,p.ctx)
+      const inkPixels=p.ctx.getImageData(0,0,400,260).data.filter((v,i)=>i%4===3&&v>0).length
+      if(inkPixels<40)throw Error('smooth pressure curve did not render')
+      p.unload();host.remove()
+    })
+    console.log('PASS Phase 1 dual-layer canvas, 1-decimal SVG round-trip, smooth Bezier pressure, dynamic aspect HiDPI and HUD layer')
+    await page.evaluate(async()=>{
+      // Phase 2 checks: edge-to-edge Pad fullscreen, zen collapse, 2/3-finger tap undo/redo, hold-to-shape (rect/oval/arrow), floating selection bar, quick eraser switch.
+      const prevMode=profileName(view.board.plugin)
+      setInput(view.board.plugin,profileKey,'tablet')
+      const b=new Board(view.board.plugin,uid())
+      b.ready=true;b.sync=()=>{}
+      const host=document.body.createDiv()
+      const parentPanel=new Panel(host,b)
+      parentPanel.load()
+      parentPanel.edit.click()
+      const pad=parentPanel.child
+      if(!parentPanel.dialog?.open||!pad?.editing)throw Error('pad dialog did not open')
+      pad.resizeCanvas();pad.paint()
+      const cr=pad.canvas.getBoundingClientRect()
+      if(cr.width<innerWidth-2||cr.height<innerHeight-2)throw Error('not edge-to-edge '+[cr.width,cr.height,innerWidth,innerHeight])
+      // Zen toggle hides bottom dock without shifting canvas.
+      if(pad.zenBtn.hidden||pad.row.hidden)throw Error('zen button or dock state')
+      pad.zenBtn.click()
+      if(!pad.row.hidden||!pad.root.classList.contains('ii-zen')||pad.canvas.getBoundingClientRect().height!==cr.height)throw Error('zen hide failed')
+      pad.zenBtn.click()
+      if(pad.row.hidden)throw Error('zen restore failed')
+      // Quick eraser switch in tablet dock (1st tap activates Eraser cleanly, 2nd tap opens Eraser popover).
+      pad.tools.get('erase').click()
+      pad.tools.get('erase').click()
+      if(pad.radii.hidden||pad.eraserSwitch.hidden||!pad.radiusButtons[0].hidden)throw Error('tablet eraser switch missing')
+      pad.partialEraserOpt.click()
+      if(pad.prefs.mode!=='cut'||pad.radiusButtons[0].hidden)throw Error('partial eraser switch failed')
+      pad.tools.get('pen').click()
+      // Two-finger tap undo & three-finger tap redo (and verify pinch move does not undo).
+      b.edit({remove:[],add:[{id:uid(),color:colors[0],width:4,points:[[100,100],[200,100]]}]})
+      b.edit({remove:[],add:[{id:uid(),color:colors[0],width:4,points:[[100,160],[200,160]]}]})
+      pad.canvas.setPointerCapture=pad.canvas.releasePointerCapture=()=>{}
+      const touch=(type,id,x,y)=>pad.canvas.dispatchEvent(new PointerEvent(type,{
+        pointerType:'touch',pointerId:id,button:0,buttons:type==='pointerup'?0:1,
+        clientX:cr.left+x,clientY:cr.top+y,bubbles:true,cancelable:true
+      }))
+      // Pinch (>14px move) must zoom without undoing.
+      touch('pointerdown',901,200,200);touch('pointerdown',902,300,200)
+      touch('pointermove',902,380,200)
+      touch('pointerup',901,200,200);touch('pointerup',902,380,200)
+      if(b.lines.length!==2||pad.zoom<=1)throw Error('pinch triggered undo or failed zoom')
+      pad.fit()
+      // Two-finger quick tap -> Undo.
+      touch('pointerdown',903,200,200);touch('pointerdown',904,260,200)
+      touch('pointerup',903,202,201);touch('pointerup',904,261,200)
+      if(b.lines.length!==1||pad.toastEl.hidden)throw Error('two-finger tap did not undo')
+      // Three-finger quick tap -> Redo.
+      touch('pointerdown',905,200,200);touch('pointerdown',906,250,200);touch('pointerdown',907,300,200)
+      touch('pointerup',905,200,200);touch('pointerup',906,250,200);touch('pointerup',907,300,200)
+      if(b.lines.length!==2)throw Error('three-finger tap did not redo')
+      // Hold-to-shape: hand-drawn rect, oval, and arrow snap on hold.
+      const prevStraighten=view.board.plugin.options.straighten
+      view.board.plugin.options.straighten=true
+      const holdDraw=async(pts)=>{
+        const r=pad.canvas.getBoundingClientRect()
+        const send=(type,[x,y])=>pad.canvas.dispatchEvent(new PointerEvent(type,{
+          pointerId:910,pointerType:'pen',button:0,buttons:type==='pointerup'?0:1,pressure:type==='pointerup'?0:.5,
+          clientX:r.left+(x-pad.x)*pad.zoom*r.width/pad.viewW,clientY:r.top+(y-pad.y)*pad.zoom*r.height/pad.viewH,bubbles:true,cancelable:true
+        }))
+        send('pointerdown',pts[0])
+        for(const pt of pts.slice(1))send('pointermove',pt)
+        await new Promise(resolve=>setTimeout(resolve,520))
+        send('pointerup',pts.at(-1))
+      }
+      pad.x=0;pad.y=0;pad.zoom=1;pad.paint()
+      await holdDraw([[120,240],[260,242],[258,340],[121,338],[122,244]])
+      if(ports(b.lines.at(-1)).length!==4)throw Error('hold-to-shape rect failed')
+      await holdDraw(geometry('oval',[340,240],[480,360]))
+      if(b.lines.at(-1).points.length!==81)throw Error('hold-to-shape oval failed')
+      await holdDraw([[560,280],[640,280],[720,280],[760,280],[732,262]])
+      if(routeInfo(b.lines.at(-1))?.heads!=='end')throw Error('hold-to-shape arrow failed')
+      view.board.plugin.options.straighten=prevStraighten
+      // Floating in-canvas selection bar on tablet.
+      const rectId=b.lines[2].id
+      pad.tools.get('select').click()
+      pad.selected=new Set([rectId])
+      pad.draw()
+      if(pad.selBar.hidden)throw Error('floating selection bar hidden')
+      const sr=pad.selBar.getBoundingClientRect()
+      if(sr.left<0||sr.right>innerWidth+1||sr.top<0||sr.bottom>innerHeight+1)throw Error('floating selection bar out of viewport')
+      pad.selSwatches[1].click()
+      if(pad.selection()[0].color!==colors[1])throw Error('selBar recolor failed')
+      const beforeDup=b.lines.length
+      pad.selCopy.click()
+      if(b.lines.length!==beforeDup+1)throw Error('selBar duplicate failed')
+      pad.selDelete.click()
+      if(b.lines.length!==beforeDup||!pad.selBar.hidden)throw Error('selBar delete failed')
+      parentPanel.collapse()
+      parentPanel.unload();host.remove()
+      // v0.32.0 Pad fixes: 1-finger pan (68px fingertip + lostpointercapture resilience + TouchEvent fallback),
+      // Apple Pencil 8-point shape resizing, eraser staying on eraser by default, and GoodNotes-style split top pills + unified bottom pen dock.
+      const padHost=document.body.createDiv()
+      const pb=new Board(view.board.plugin,uid())
+      pb.ready=true;pb.sync=()=>{}
+      const pp=new Panel(padHost,pb)
+      pp.load();pp.edit.click()
+      const pChild=pp.child
+      if(pChild.prefs.mode!=='select'||pChild.tools.get('select').getAttribute('aria-pressed')!=='true')throw Error('Pad must open with cursor selected')
+      pChild.canvas.setPointerCapture=pChild.canvas.releasePointerCapture=()=>{}
+      const pcr=pChild.canvas.getBoundingClientRect()
+      const sendPad=(type,wx,wy,opts={})=>pChild.canvas.dispatchEvent(new PointerEvent(type,{
+        pointerId:opts.id||31,pointerType:opts.type||'pen',button:0,buttons:type==='pointerup'?0:1,
+        width:opts.w||6,height:opts.w||6,pressure:opts.type==='touch'?0:.5,
+        clientX:pcr.left+(wx-pChild.x)*pChild.zoom*pcr.width/pChild.viewW,
+        clientY:pcr.top+(wy-pChild.y)*pChild.zoom*pcr.height/pChild.viewH,
+        bubbles:true,cancelable:true
+      }))
+      // 1a. 1-finger pan with realistic 68px fingertip contact AND mid-drag lostpointercapture must pan smoothly!
+      const xBeforePan=pChild.x
+      sendPad('pointerdown',400,300,{id:41,type:'touch',w:68})
+      pChild.canvas.dispatchEvent(new PointerEvent('lostpointercapture',{pointerId:41,pointerType:'touch',bubbles:true}))
+      sendPad('pointermove',260,300,{id:41,type:'touch',w:68})
+      sendPad('pointerup',260,300,{id:41,type:'touch',w:68})
+      if(pChild.x<=xBeforePan+50)throw Error('iPad 1-finger pan failed after 68px fingertip / lostpointercapture, dx='+(pChild.x-xBeforePan))
+      // 1b. Direct TouchEvent fallback when WKWebView suppresses pointermove for fingers!
+      const xBeforeTouch=pChild.x
+      const mkTouch=(id,cx,cy)=>({identifier:id,touchType:'direct',clientX:cx,clientY:cy,radiusX:20,radiusY:20})
+      const fireTouch=(name,list)=>{
+        const ev=new Event(name,{bubbles:true,cancelable:true})
+        ev.changedTouches=list;ev.touches=name==='touchend'?[]:list
+        pChild.canvas.dispatchEvent(ev)
+      }
+      fireTouch('touchstart',[mkTouch(91,pcr.left+300,pcr.top+250)])
+      fireTouch('touchmove',[mkTouch(91,pcr.left+200,pcr.top+250)])
+      fireTouch('touchend',[mkTouch(91,pcr.left+200,pcr.top+250)])
+      if(pChild.x<=xBeforeTouch+40)throw Error('iPad TouchEvent 1-finger pan fallback failed')
+      pChild.fit()
+      // 2. Apple Pencil 8-point shape resize on iPad (+ attached connector follows!).
+      const pRect={id:uid(),color:colors[0],width:4,points:geometry('rect',[200,200],[380,320])}
+      const pArrow={id:uid(),color:colors[1],width:4,points:geometry('arrow',[380,260],[540,260]),link:pRect.id+'1:_'}
+      pb.edit({remove:[],add:[pRect,pArrow]})
+      pChild.prefs.mode='select';pChild.selected=new Set([pRect.id]);pChild.draw()
+      sendPad('pointerdown',390,330,{id:51,type:'pen'})
+      sendPad('pointermove',470,390,{id:51,type:'pen'})
+      sendPad('pointerup',470,390,{id:51,type:'pen'})
+      const pResized=pChild.selection()[0],pFollow=pb.lines.find(l=>l.link)
+      if(bounds([pResized]).right<450||bounds([pResized]).bottom<370)throw Error('iPad stylus 8-point resize failed: '+JSON.stringify(bounds([pResized])))
+      if(!pFollow.link.startsWith(pResized.id+'1:')||pFollow.points[0][0]!==bounds([pResized]).right)throw Error('iPad stylus resize did not move attached connector')
+      // 3. Eraser stays on eraser by default (autoResume=false), and returns only when toggled ON.
+      pChild.prefs.mode='erase';pChild.selected.clear();pChild.draw()
+      if(pChild.autoResumeBtn.getAttribute('aria-pressed')!=='false')throw Error('autoResume should default to false')
+      sendPad('pointerdown',480,260,{id:52,type:'pen'})
+      sendPad('pointermove',520,260,{id:52,type:'pen'})
+      sendPad('pointerup',520,260,{id:52,type:'pen'})
+      if(pChild.prefs.mode!=='erase')throw Error('eraser unexpectedly switched back to '+pChild.prefs.mode)
+      // 4. Unified bottom/side pen dock (palette + widths together) & split floating top capsules.
+      if(!pChild.row.contains(pChild.widths)||!pChild.row.contains(pChild.palette)||!pChild.bar.contains(pChild.fitBtn))throw Error('redesigned Pad toolbar structure mismatch')
+      // 5. v0.42.0: Fixed 58px default-left rail + independent floating GoodNotes-style popovers (Shapes / Style / Eraser / More), zero stuck colors, instant close on shape pick & canvas touch.
+      if(!pChild.quick.contains(pChild.tools.get('lasso'))||!pChild.quick.contains(pChild.tools.get('text')))throw Error('lasso/text not in primary Pad dock')
+      const checkCentered=()=>{
+        const rail=pChild.quick.getBoundingClientRect()
+        for(const btn of pChild.quick.querySelectorAll('button:not([hidden])')){
+          // Model the SVG provided by Obsidian's setIcon in this DOM harness.
+          if(!btn.querySelector('svg')&&btn!==pChild.styleBtn)btn.prepend(document.createElementNS('http://www.w3.org/2000/svg','svg'))
+          const rect=btn.getBoundingClientRect(),icon=btn.firstElementChild.getBoundingClientRect()
+          if(rect.width!==46||!icon.width||Math.abs(icon.x+icon.width/2-rail.x-rail.width/2)>.5||
+            Math.abs(icon.y+icon.height/2-rect.y-rect.height/2)>.5)throw Error('off-center '+btn.title+' '+pChild.root.dataset.dock+' '+JSON.stringify({rail,rect,icon}))
+        }
+      }
+      checkCentered()
+      const qRect=pChild.quick.getBoundingClientRect()
+      if(pChild.root.dataset.dock!=='left'||qRect.left>40||qRect.width>70||qRect.height<=qRect.width)throw Error('default left slim Pad rail failed: '+JSON.stringify({dock:pChild.root.dataset.dock,qRect}))
+      pChild.dockPosBtn.click()
+      checkCentered()
+      const rightRect=pChild.quick.getBoundingClientRect()
+      if(pChild.root.dataset.dock!=='right'||rightRect.right<innerWidth-40)throw Error('right vertical Pad rail failed')
+      pChild.dockPosBtn.click()
+      if(pChild.root.dataset.dock!=='bottom')throw Error('bottom Pad rail failed')
+      pChild.dockPosBtn.click()
+      if(pChild.root.dataset.dock!=='left')throw Error('cycle back to left Pad rail failed')
+      // Verify single-active-tool invariant AND clean Shapes / More popover isolation!
+      const primaryTools=[pChild.tools.get('pen'),pChild.tools.get('marker'),pChild.tools.get('erase'),pChild.tools.get('select'),pChild.tools.get('lasso'),pChild.shapeTab,pChild.tools.get('text'),pChild.moreBtn]
+      const activeCount=()=>primaryTools.filter(b=>b.getAttribute('aria-pressed')==='true').length
+      pChild.shapeTab.click()
+      const popRect=pChild.padPopover.getBoundingClientRect()
+      if(pChild.padPopover.hidden||pChild.padPopover.dataset.mode!=='shapes'||pChild.shapeGroup.hidden||!pChild.palette.hidden||!pChild.widths.hidden||activeCount()!==1)throw Error('shapes popover leaked colors/widths or bad state')
+      if(popRect.left<qRect.right||pChild.quick.getBoundingClientRect().width!==qRect.width)throw Error('shapes popover stretched the left rail instead of floating beside it')
+      // Picking a shape immediately closes the Shapes popover (no colors left stuck on toolbar!).
+      pChild.tools.get('rect').click()
+      if(!pChild.padPopover.hidden||!pChild.palette.hidden||pChild.prefs.mode!=='rect')throw Error('picking a shape did not close popover cleanly')
+      // Switching from Shapes to Text keeps strictly 1 tool active.
+      pChild.tools.get('text').click()
+      if(pChild.tools.get('text').getAttribute('aria-pressed')!=='true'||pChild.shapeTab.getAttribute('aria-pressed')!=='false'||!pChild.padPopover.hidden||activeCount()!==1)throw Error('shapes+text duplicate highlight bug!')
+      pChild.tools.get('text').click()
+      if(pChild.prefs.mode!=='text'||activeCount()!==1)throw Error('tapping active text should stay on text')
+      // More (...) popover opens clean 2-column labeled grid without leaking colors/shapes, and closes cleanly.
+      pChild.moreBtn.click()
+      if(pChild.extra.contains(pChild.tools.get('cut'))||!pChild.extra.contains(pChild.tools.get('pan')))throw Error('unexpected More tools')
+      if(pChild.padPopover.hidden||pChild.padPopover.dataset.mode!=='more'||pChild.extra.hidden||!pChild.palette.hidden||!pChild.shapeGroup.hidden||getComputedStyle(pChild.extra).display!=='grid')throw Error('more popover grid layout or isolation broken')
+      pChild.popClose.click()
+      if(!pChild.padPopover.hidden)throw Error('popClose did not close More popover')
+      // Tap inactive Pen -> switches cleanly with popover closed; tap active Pen -> opens Style popover; Pencil down -> auto-dismisses!
+      pChild.tools.get('pen').click()
+      if(pChild.prefs.mode!=='pen'||!pChild.padPopover.hidden||activeCount()!==1)throw Error('switching to pen should keep popover closed')
+      pChild.tools.get('pen').click()
+      if(pChild.padPopover.hidden||pChild.padPopover.dataset.mode!=='style'||pChild.palette.hidden||pChild.widths.hidden)throw Error('tapping active pen did not open style popover')
+      pChild.swatches[2].click();pChild.widthButtons[2].click()
+      pChild.styleBtn.click()
+      if(!pChild.padPopover.hidden)throw Error('styleBtn did not close popover')
+      pChild.styleBtn.click()
+      if(pChild.padPopover.hidden)throw Error('styleBtn did not reopen popover')
+      // Touching canvas with Pencil auto-dismisses the open popover!
+      sendPad('pointerdown',500,140,{id:59,type:'pen'});sendPad('pointermove',560,140,{id:59,type:'pen'});sendPad('pointerup',560,140,{id:59,type:'pen'})
+      if(!pChild.padPopover.hidden||pChild.drawerMode)throw Error('drawing with Pencil did not auto-dismiss style popover')
+      // Per-tool color/width memory (pen vs shape via Style dot!) + eraser stays on eraser & opens Eraser popover on 2nd tap.
+      pChild.shapeTab.click();pChild.tools.get('rect').click()
+      pChild.styleBtn.click()
+      if(pChild.padPopover.dataset.mode!=='style'||pChild.palette.hidden||!pChild.shapeGroup.hidden)throw Error('shape style popover did not isolate style from shapes')
+      pChild.swatches[1].click();pChild.widthButtons[0].click()
+      sendPad('pointerdown',600,200,{id:60,type:'pen'});sendPad('pointermove',740,300,{id:60,type:'pen'});sendPad('pointerup',740,300,{id:60,type:'pen'})
+      const shaped=pb.lines.at(-1)
+      if(shaped.color!==colors[1]||shaped.width!==2)throw Error('shape independent color/width failed')
+      pChild.tools.get('pen').click()
+      if(pChild.prefs.ink!==2||pChild.prefs.width!==8)throw Error('pen color/width memory lost')
+      pChild.tools.get('erase').click()
+      if(pChild.prefs.mode!=='erase'||!pChild.padPopover.hidden)throw Error('switching to eraser should keep popover closed')
+      pChild.tools.get('erase').click()
+      if(pChild.prefs.mode!=='erase'||pChild.padPopover.dataset.mode!=='eraser'||pChild.radii.hidden)throw Error('tapping active eraser should stay on eraser and open eraser popover')
+      pChild.partialEraserOpt.click()
+      pChild.tools.get('pen').click();pChild.tools.get('erase').click()
+      if(pChild.prefs.mode!=='cut')throw Error('eraser mode memory failed, got '+pChild.prefs.mode)
+      pChild.tools.get('erase').click();pChild.strokeEraserOpt.click();pChild.tools.get('pen').click()
+      // Apple Pencil hover cursor + barrel eraser button (buttons=32) + 1-tap palm lock & theme toggle + double-tap label.
+      pChild.canvas.dispatchEvent(new PointerEvent('pointermove',{pointerId:61,pointerType:'pen',buttons:0,pressure:0,clientX:pcr.left+200,clientY:pcr.top+200,bubbles:true}))
+      if(!pChild.penHover)throw Error('Apple Pencil hover preview not activated')
+      pChild.canvas.dispatchEvent(new PointerEvent('pointerleave',{pointerId:61,pointerType:'pen',bubbles:true}))
+      if(pChild.penHover)throw Error('Apple Pencil hover preview not cleared on leave')
+      const beforeBarrel=pb.lines.length
+      const barrelEv=(type,wx,wy)=>pChild.canvas.dispatchEvent(new PointerEvent(type,{
+        pointerId:62,pointerType:'pen',button:5,buttons:type==='pointerup'?0:32,pressure:type==='pointerup'?0:.5,
+        clientX:pcr.left+(wx-pChild.x)*pChild.zoom*pcr.width/pChild.viewW,
+        clientY:pcr.top+(wy-pChild.y)*pChild.zoom*pcr.height/pChild.viewH,bubbles:true,cancelable:true
+      }))
+      barrelEv('pointerdown',600,200);barrelEv('pointermove',740,200);barrelEv('pointerup',740,200)
+      if(pb.lines.length!==beforeBarrel-1||pChild.prefs.mode!=='pen')throw Error('Apple Pencil barrel eraser failed')
+      pChild.palmBtn.click()
+      if(localInput(view.board.plugin,palmKey)!=='yes'||pChild.palmBtn.getAttribute('aria-pressed')!=='true')throw Error('palm lock button failed')
+      pChild.palmBtn.click()
+      if(localInput(view.board.plugin,palmKey)!=='no')throw Error('palm unlock button failed')
+      const wasDark=pChild.dark
+      pChild.themeBtn.click()
+      if(pChild.dark===wasDark)throw Error('1-tap theme toggle failed')
+      setInput(view.board.plugin,canvasThemeKey,'auto')
+      // Double-tap a shape with Apple Pencil in Select mode -> opens label editor.
+      const tapRect={id:uid(),color:colors[0],width:4,points:geometry('rect',[220,220],[380,320])}
+      pb.edit({remove:[],add:[tapRect]})
+      pChild.tools.get('select').click()
+      const targetBox=bounds([tapRect])
+      const tx=(targetBox.left+targetBox.right)/2,ty=(targetBox.top+targetBox.bottom)/2
+      for(let k=0;k<2;k++){sendPad('pointerdown',tx,ty,{id:70+k,type:'pen'});sendPad('pointerup',tx,ty,{id:70+k,type:'pen'})}
+      if(!pChild.textDialog?.open)throw Error('Apple Pencil double-tap on shape did not open label editor')
+      pChild.textDialog.close()
+      pp.collapse();pp.unload();padHost.remove()
+      setInput(view.board.plugin,profileKey,prevMode)
+    })
+    console.log('PASS Phase 2 + v0.32–0.40 Pad left/right/bottom dock, direct tools, per-tool memory, Pencil hover/barrel/double-tap & 1-finger pan')
+    await page.evaluate(async()=>{
+      // Phase 3 checks: Miro left vertical rail, zoom +/-, 8-point resize with connector follow, magnetic snap-to-align, hover-port quick connect, contextual floating bar, non-modal inline text editor.
+      const prevMode=profileName(view.board.plugin)
+      setInput(view.board.plugin,profileKey,'desktop')
+      const b=new Board(view.board.plugin,uid())
+      b.ready=true;b.sync=()=>{}
+      const host=document.body.createDiv()
+      host.style.cssText='width:960px'
+      const p=new Panel(host,b)
+      p.load()
+      p.editing=true;p.prefs.mode='select';p.draw()
+      const railRect=p.toolStrip.getBoundingClientRect(),boardRect=p.root.getBoundingClientRect()
+      if(railRect.height<=railRect.width||railRect.left-boardRect.left>24)throw Error('Miro left vertical rail layout '+JSON.stringify(railRect))
+      p.zoomInBtn.click()
+      if(p.zoom<=1)throw Error('zoomInBtn failed')
+      p.zoomOutBtn.click()
+      if(Math.abs(p.zoom-1)>.05)throw Error('zoomOutBtn failed')
+      // Create two rectangles and test real magnetic snap-to-align on move.
+      const rA={id:uid(),color:colors[0],width:4,points:geometry('rect',[160,120],[320,220])}
+      const rB={id:uid(),color:colors[0],width:4,points:geometry('rect',[520,260],[680,360])}
+      b.edit({remove:[],add:[rA,rB]})
+      p.canvas.setPointerCapture=p.canvas.releasePointerCapture=()=>{}
+      const sendMouse=(type,wx,wy,opts={})=>{
+        const cr=p.canvas.getBoundingClientRect()
+        p.canvas.dispatchEvent(new PointerEvent(type,{
+          pointerId:1,pointerType:'mouse',button:0,buttons:type==='pointerup'||type==='pointermove'&&opts.hover?0:1,
+          clientX:cr.left+(wx-p.x)*p.zoom*cr.width/p.viewW,clientY:cr.top+(wy-p.y)*p.zoom*cr.height/p.viewH,
+          bubbles:true,cancelable:true,...opts
+        }))
+      }
+      // Drag rB vertically from y=310 to y=173 (3px off rA's top=120 -> must magnetically snap to exact top=120!).
+      sendMouse('pointerdown',600,310)
+      sendMouse('pointermove',600,173)
+      sendMouse('pointerup',600,173)
+      const movedB=b.lines.find(l=>l.id!==rA.id)
+      if(bounds([movedB]).top!==120)throw Error('magnetic snap-to-align failed, got top='+bounds([movedB]).top)
+      // Hover-port quick connect: hover near rA's right port (320,170), drag to movedB's left port (520,170).
+      p.selected.clear();p.draw()
+      sendMouse('pointermove',320,170,{hover:true})
+      if(p.hoverNode?.id!==rA.id||p.hoverPort?.index!==1)throw Error('hover port detection failed')
+      sendMouse('pointerdown',320,170)
+      sendMouse('pointermove',520,170)
+      sendMouse('pointerup',520,170)
+      const conn=b.lines.at(-1)
+      if(!conn.link||conn.link!==rA.id+'1:'+movedB.id+'3')throw Error('hover-port quick connect failed '+conn.link)
+      // 8-point resize on rA (se corner at 320+10, 220+10 -> drag +80,+60) and verify connector follows + undo works.
+      p.selected=new Set([rA.id]);p.draw()
+      if(p.selBar.hidden||!p.selAlignLeft.hidden)throw Error('desktop floating selection bar state')
+      sendMouse('pointerdown',330,230)
+      sendMouse('pointermove',410,290)
+      sendMouse('pointerup',410,290)
+      const resizedA=p.selection()[0]
+      const updatedConn=b.lines.find(l=>l.link)
+      if(bounds([resizedA]).right<390||bounds([resizedA]).bottom<270)throw Error('8-point resize failed '+JSON.stringify(bounds([resizedA])))
+      if(!updatedConn.link.startsWith(resizedA.id+'1:')||updatedConn.points[0][0]!==bounds([resizedA]).right)throw Error('connector did not follow resized node')
+      p.history(false)
+      if(bounds([b.lines.find(l=>l.id===rA.id)]).right!==320)throw Error('undo resize failed')
+      // Multi-select contextual align bar.
+      p.selected=new Set([rA.id,movedB.id]);p.draw()
+      if(p.selBar.hidden||p.selAlignLeft.hidden)throw Error('desktop multi-select align bar hidden')
+      // Non-modal inline canvas text editor on desktop + auto-commit on outside click.
+      p.editText([400,420])
+      if(!p.textDialog?.open||p.textDialog.parentElement!==p.hud||!p.textDialog.classList.contains('ii-inline-text'))throw Error('desktop inline text editor did not mount in hud')
+      p.textDialog.querySelector('textarea').value='Miro Inline'
+      p.canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:2,pointerType:'mouse',button:0,buttons:1,clientX:10,clientY:10,bubbles:true,cancelable:true}))
+      if(p.textDialog||b.lines.at(-1).text!=='Miro Inline')throw Error('inline text outside click did not auto-commit')
+      // Single text selection shows quick font-size selector in floating bar.
+      const txtId=b.lines.at(-1).id
+      p.selected=new Set([txtId]);p.draw()
+      if(p.selFontSize.hidden)throw Error('text font-size selector hidden in selBar')
+      p.selFontSize.value='40';p.selFontSize.onchange()
+      if(p.selection()[0].size!==40)throw Error('selBar font-size change failed')
+      p.unload();host.remove()
+      // v0.29.0: Desktop fullscreen on Edit, CS smart snapping (create/size/spacing/angle/bypass), and dark-theme canvas mode.
+      const host2=document.body.createDiv()
+      host2.style.cssText='width:960px'
+      const b2=new Board(view.board.plugin,uid())
+      b2.ready=true;b2.sync=()=>{}
+      const p2=new Panel(host2,b2)
+      p2.load()
+      p2.edit.click()
+      if(!p2.fullscreenDialog?.open||!p2.fullscreenDialog.classList.contains('ii-desktop-dialog')||!p2.placeholder?.isConnected)throw Error('desktop Edit did not open fullscreen dialog')
+      if(!p2.expandBtn.hidden)throw Error('expandBtn should hide inside desktop fullscreen')
+      p2.canvas.setPointerCapture=p2.canvas.releasePointerCapture=()=>{}
+      const send2=(type,wx,wy,opts={})=>{
+        const cr=p2.canvas.getBoundingClientRect()
+        p2.canvas.dispatchEvent(new PointerEvent(type,{
+          pointerId:1,pointerType:'mouse',button:0,buttons:type==='pointerup'?0:1,
+          clientX:cr.left+(wx-p2.x)*p2.zoom*cr.width/p2.viewW,clientY:cr.top+(wy-p2.y)*p2.zoom*cr.height/p2.viewH,
+          bubbles:true,cancelable:true,...opts
+        }))
+      }
+      // 1. Seed Node A [100,100]-[260,180] (160x80) and Node B [320,100]-[480,180] (gap=60).
+      const nA={id:uid(),color:colors[0],width:4,points:geometry('rect',[100,100],[260,180])}
+      const nB={id:uid(),color:colors[0],width:4,points:geometry('rect',[320,100],[480,180])}
+      b2.edit({remove:[],add:[nA,nB]})
+      // 2. Shape creation: create rect starting at (540,102) -> start snaps to y=100; end near (697,178) -> snaps to exact 160x80 (=W and bottom=180)!
+      p2.tools.get('rect').click()
+      send2('pointerdown',540,102)
+      send2('pointermove',697,178)
+      if(!p2.active?.sizeGuides?.some(g=>g.axis===0&&g.size===160))throw Error('shape-create equal-width snap failed')
+      send2('pointerup',697,178)
+      const nC=b2.lines.at(-1),boxC=bounds([nC])
+      if(boxC.top!==100||boxC.bottom!==180||boxC.right-boxC.left!==160)throw Error('shape-create smart snap box mismatch '+JSON.stringify(boxC))
+      // 3. Equal-spacing snap while moving nC: drag away then back to left=546 (gap=66, 6px off A-B gap=60) -> snaps to exact gap=60!
+      p2.tools.get('select').click()
+      p2.selected=new Set([nC.id]);p2.draw()
+      send2('pointerdown',620,140)
+      send2('pointermove',670,140)
+      send2('pointermove',626,140)
+      if(!p2.active?.gapGuides?.length||p2.active.gapGuides[0].gap!==60)throw Error('equal-spacing gap guide failed')
+      send2('pointerup',626,140)
+      const movedC=b2.lines.at(-1)
+      if(bounds([movedC]).left!==540)throw Error('equal-spacing move snap failed, got left='+bounds([movedC]).left)
+      // 4. Straight arrow subtle horizontal micro-snap (±4°) + Ctrl bypass.
+      p2.tools.get('arrow').click()
+      send2('pointerdown',120,300)
+      send2('pointermove',360,308)
+      send2('pointerup',360,308)
+      const snappedArrow=b2.lines.at(-1)
+      if(snappedArrow.points[0][1]!==300||snappedArrow.points[1][1]!==300)throw Error('horizontal micro-snap failed '+JSON.stringify(snappedArrow.points.slice(0,2)))
+      send2('pointerdown',120,360,{ctrlKey:true})
+      send2('pointermove',360,368,{ctrlKey:true})
+      send2('pointerup',360,368,{ctrlKey:true})
+      const freeArrow=b2.lines.at(-1)
+      if(freeArrow.points[1][1]!==368)throw Error('Ctrl snap bypass failed')
+      // 5. Dark-theme canvas mode: auto follows body.theme-dark, dark override works, saved SVG stays light-paper #233048.
+      const prevTheme=localInput(view.board.plugin,canvasThemeKey)
+      document.body.classList.add('theme-dark')
+      p2.draw()
+      if(!p2.dark||!p2.root.classList.contains('ii-dark-canvas')||displayColor(colors[0],p2.dark)!=='#e6edf7')throw Error('dark canvas auto follow failed')
+      if(!encode(b2.lines).includes('#233048'))throw Error('dark canvas mutated saved SVG color')
+      setInput(view.board.plugin,canvasThemeKey,'light')
+      p2.draw()
+      if(p2.dark||p2.root.classList.contains('ii-dark-canvas'))throw Error('light canvas override failed')
+      document.body.classList.remove('theme-dark')
+      setInput(view.board.plugin,canvasThemeKey,'dark')
+      p2.draw()
+      if(!p2.dark||!p2.root.classList.contains('ii-dark-canvas'))throw Error('dark canvas override failed')
+      setInput(view.board.plugin,canvasThemeKey,prevTheme||'auto')
+      // 6. v0.30.0: Shape fill, corner radius (<rect rx>), stroke width, Enter-to-label, and auto-centered embedded label on resize & font-size change.
+      p2.tools.get('rect').click()
+      p2.prefs.fill='#dbeafe';p2.prefs.rx=12;p2.draw()
+      send2('pointerdown',100,420)
+      send2('pointermove',280,520)
+      send2('pointerup',280,520)
+      const styledRect=b2.lines.at(-1)
+      if(styledRect.fill!=='#dbeafe'||styledRect.rx!==12)throw Error('styled rect creation failed')
+      const svgStyled=encode([styledRect])
+      if(!svgStyled.includes('<rect id="s'+styledRect.id+'"')||!svgStyled.includes('rx="12"')||!svgStyled.includes('fill="#dbeafe" fill-opacity="0.85"'))throw Error('rounded rect SVG encoding failed: '+svgStyled)
+      const roundTripped=decode(svgStyled)[0]
+      if(roundTripped.fill!=='#dbeafe'||roundTripped.rx!==12||roundTripped.points.length!==5)throw Error('rounded rect SVG decode mismatch')
+      if(displayFill('#dbeafe',true)!=='#1e3a5f')throw Error('dark fill adaptation failed')
+      if(validateEdit({op:uid(),remove:[],add:[styledRect]}).add[0].rx!==12)throw Error('validateEdit lost rx/fill')
+      // Oval fill + floating selBar fill/rx/width controls.
+      p2.tools.get('oval').click()
+      p2.prefs.fill='#d1fae5';p2.draw()
+      send2('pointerdown',340,420)
+      send2('pointermove',480,520)
+      send2('pointerup',480,520)
+      const styledOval=b2.lines.at(-1)
+      if(!encode([styledOval]).includes('<polyline id="s'+styledOval.id+'" fill="#d1fae5" fill-opacity="0.85"'))throw Error('filled oval SVG encoding failed')
+      p2.prefs.fill='';p2.prefs.rx=0
+      p2.tools.get('select').click()
+      p2.selected=new Set([styledRect.id]);p2.draw()
+      if(p2.selFill.hidden||p2.selRx.hidden||p2.selWidth.hidden)throw Error('selBar style controls hidden for rect')
+      p2.selFill.value='#fef3c7';p2.selFill.onchange()
+      p2.selRx.value='24';p2.selRx.onchange()
+      p2.selWidth.value='8';p2.selWidth.onchange()
+      const restyled=p2.selection()[0]
+      if(restyled.fill!=='#fef3c7'||restyled.rx!==24||restyled.width!==8)throw Error('selBar restyle failed')
+      // Press Enter on selected shape -> opens inline label editor -> saves grouped embedded label.
+      p2.canvas.focus()
+      p2.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+      if(!p2.textDialog?.open)throw Error('Enter on selected shape did not open label editor')
+      p2.textDialog.querySelector('textarea').value='Node 42'
+      p2.textDialog.querySelector('.mod-cta').click()
+      const labeledGroup=b2.lines.filter(l=>groupKey(l)&&groupKey(l)===groupKey(b2.lines.at(-1)))
+      if(labeledGroup.length!==2||!labeledGroup.some(l=>l.text==='Node 42'))throw Error('embedded label did not group with shape')
+      // Select grouped node+label, resize wider/taller via SE handle, verify label stays centered and crisp!
+      p2.selected=new Set(labeledGroup.map(l=>l.id));p2.draw()
+      const preBox=bounds(labeledGroup)
+      send2('pointerdown',preBox.right+10,preBox.bottom+10)
+      send2('pointermove',preBox.right+110,preBox.bottom+90)
+      send2('pointerup',preBox.right+110,preBox.bottom+90)
+      const afterGroup=p2.selection()
+      const afterHost=afterGroup.find(l=>ports(l).length===4),afterLbl=afterGroup.find(l=>l.text)
+      const hb=bounds([afterHost]),lb=bounds([afterLbl])
+      const dxCenter=Math.abs((hb.left+hb.right)/2-(lb.left+lb.right)/2)
+      const dyCenter=Math.abs((hb.top+hb.bottom)/2-(lb.top+lb.bottom)/2)
+      if(dxCenter>2||dyCenter>2||afterLbl.size!==32)throw Error('embedded label did not stay centered on resize: dx='+dxCenter+' dy='+dyCenter+' size='+afterLbl.size)
+      // Change font size on grouped node+label via selBar -> label re-centers inside host shape.
+      if(p2.selFontSize.hidden)throw Error('selFontSize hidden for grouped node+label')
+      p2.selFontSize.value='40';p2.selFontSize.onchange()
+      const resizedLbl=p2.selection().find(l=>l.text),rlb=bounds([resizedLbl])
+      if(resizedLbl.size!==40||Math.abs((hb.left+hb.right)/2-(rlb.left+rlb.right)/2)>2)throw Error('selFontSize did not re-center embedded label')
+      // 7. v0.31.0: Z-order layer controls (front/back/up/down + connector link preservation + undo), interactive Minimap, and HD PNG/SVG export.
+      const b3=new Board(view.board.plugin,uid())
+      b3.ready=true;b3.sync=()=>{}
+      const host3=document.body.createDiv()
+      host3.style.cssText='width:960px'
+      const p3=new Panel(host3,b3)
+      p3.load();p3.edit.click()
+      const l1={id:uid(),color:colors[0],fill:'#fee2e2',width:4,points:geometry('rect',[120,120],[280,220])}
+      const l2={id:uid(),color:colors[1],fill:'#dbeafe',width:4,points:geometry('rect',[180,160],[340,260])}
+      const l3={id:uid(),color:colors[2],fill:'#d1fae5',width:4,points:geometry('rect',[240,200],[400,300])}
+      const link12={id:uid(),color:colors[0],width:4,points:geometry('arrow',[280,170],[180,210]),link:l1.id+'1:'+l2.id+'3'}
+      b3.edit({remove:[],add:[l1,l2,l3,link12]})
+      p3.selected=new Set([l1.id]);p3.draw()
+      if(p3.selFront.hidden||p3.selBack.hidden)throw Error('selBar layer buttons hidden')
+      p3.selFront.click()
+      const frontId=p3.selection()[0].id
+      if(b3.lines.at(-1).id!==frontId)throw Error('bring to front failed')
+      if(!b3.lines.find(l=>l.link)?.link.startsWith(frontId+'1:'))throw Error('connector lost link after bring to front')
+      p3.canvas.focus()
+      p3.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'[',bubbles:true,cancelable:true}))
+      if(b3.lines.findIndex(l=>l.id===p3.selection()[0].id)!==b3.lines.length-2)throw Error('layer down [ shortcut failed')
+      p3.selBack.click()
+      const backId=p3.selection()[0].id
+      if(b3.lines[0].id!==backId||!b3.lines.find(l=>l.link)?.link.startsWith(backId+'1:'))throw Error('send to back failed')
+      p3.history(false)
+      if(b3.lines[0].id===backId)throw Error('undo reorder failed')
+      // Minimap visibility, toggle, and click-to-pan navigation.
+      p3.draw()
+      if(p3.minimap.hidden||!p3.minimapGeom)throw Error('minimap not rendered on desktop fullscreen')
+      p3.minimapBtn.click()
+      if(!p3.minimap.hidden)throw Error('minimap toggle off failed')
+      p3.minimapBtn.click()
+      if(p3.minimap.hidden)throw Error('minimap toggle on failed')
+      p3.zoomTo(2,{x:600,y:320},{x:600,y:320})
+      const beforePanX=p3.x
+      const mr=p3.minimap.getBoundingClientRect()
+      p3.minimap.dispatchEvent(new PointerEvent('pointerdown',{pointerId:9,pointerType:'mouse',button:0,buttons:1,clientX:mr.left+12,clientY:mr.top+12,bubbles:true,cancelable:true}))
+      p3.minimap.dispatchEvent(new PointerEvent('pointerup',{pointerId:9,pointerType:'mouse',button:0,buttons:0,clientX:mr.left+12,clientY:mr.top+12,bubbles:true,cancelable:true}))
+      if(p3.x===beforePanX)throw Error('minimap click-to-pan failed')
+      // HD PNG export canvas (light, dark, transparent) and export dialog.
+      const expLight=p3.renderExportCanvas({bg:'light',scale:2})
+      const expDark=p3.renderExportCanvas({bg:'dark',scale:2,paper:true})
+      const expTrans=p3.renderExportCanvas({bg:'transparent',scale:1})
+      const pxL=expLight.canvas.getContext('2d').getImageData(1,1,1,1).data
+      const pxD=expDark.canvas.getContext('2d').getImageData(1,1,1,1).data
+      const pxT=expTrans.canvas.getContext('2d').getImageData(1,1,1,1).data
+      if(pxL[0]!==255||pxL[3]!==255||pxD[0]!==30||pxD[1]!==35||pxT[3]!==0)throw Error('export bg pixels mismatch')
+      p3.exportBtn.click()
+      if(!p3.exportDialog?.open||!p3.exportDialog.querySelector('.ii-export-meta').textContent.includes('px'))throw Error('export dialog did not open')
+      const bgSel=p3.exportDialog.querySelector('select')
+      bgSel.value='transparent';bgSel.onchange()
+      if(!p3.exportDialog.querySelector('.ii-export-preview').classList.contains('ii-checker'))throw Error('transparent export preview checker missing')
+      p3.exportDialog.close()
+      p3.done.click();p3.unload();host3.remove()
+      // 8. Done exits desktop fullscreen and restores panel to host2 cleanly.
+      p2.done.click()
+      if(p2.fullscreenDialog||p2.editing||p2.root.parentElement!==host2)throw Error('desktop fullscreen exit did not restore inline board')
+      p2.unload();host2.remove()
+      setInput(view.board.plugin,profileKey,prevMode)
+    })
+    console.log('PASS Phase 3 + v0.29–0.31 fullscreen, CS snapping, dark canvas, fills/rx, labels, Z-order, minimap and HD export')
     await page.setViewportSize({width:360,height:780})
     assert.ok(await page.evaluate(()=>view.root.scrollWidth<=view.root.clientWidth&&view.done.getBoundingClientRect().right<=view.root.getBoundingClientRect().right))
-    assert.ok(await page.evaluate(()=>view.widthButtons.every(btn=>btn.offsetWidth>=44&&btn.getBoundingClientRect().right<=view.toolStrip.getBoundingClientRect().right+1)))
+    await click('画笔')
+    assert.ok(await page.evaluate(()=>view.widthButtons.every(btn=>btn.offsetWidth>=44&&btn.getBoundingClientRect().right<=view.root.getBoundingClientRect().right+1)))
     for(const width of [320,390,768]){
       await page.setViewportSize({width,height:900})
       const fits=()=>page.evaluate(()=>[...view.row.querySelectorAll('button')].filter(b=>b.offsetWidth).every(b=>{
@@ -402,7 +1147,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       }))
       assert.ok(await fits(),'primary tools '+width)
       await click('更多工具')
-      assert.ok(await fits()&&await page.evaluate(()=>view.tools.get('cut').offsetWidth>0),'extra tools '+width)
+      assert.ok(await fits()&&await page.evaluate(()=>!view.extra.contains(view.tools.get('cut'))&&view.tools.get('pan').offsetWidth>0),'extra tools '+width)
       await click('更多工具')
       await click('图形')
       assert.ok(await fits(),'shape tools '+width)
@@ -414,11 +1159,12 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await click('荧光笔')
     await page.getByLabel('常用笔',{exact:true}).selectOption('use0')
     assert.ok(await page.evaluate(()=>view.prefs.mode==='pen'&&view.prefs.width===8&&loadPens(view.board.plugin)[0].width===8))
-    await click('更多工具')
-    await click('局部擦除')
+    await click('整笔擦除')
+    await click('局部')
     await click('大橡皮')
     assert.ok(await page.evaluate(()=>view.board.plugin.eraserRadius===24&&localInput(view.board.plugin,eraserKey)==='24'))
     await click('中橡皮')
+    await click('整笔')
     await click('荧光笔')
     await click('细笔')
     await click('画笔')
@@ -426,7 +1172,8 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     assert.ok(await page.evaluate(()=>view.board.lines[0].width===8&&view.prefs.markerWidth===2))
     await click('整笔擦除')
     await pen(120,185)
-    assert.ok(await page.evaluate(()=>view.prefs.mode==='pen'&&!view.board.lines.length))
+    assert.ok(await page.evaluate(()=>view.prefs.mode==='erase'&&!view.board.lines.length))
+    await click('画笔')
     await click('中笔')
     await pen(120,185)
     await page.waitForFunction(()=>!view.board.pending.length)
@@ -486,8 +1233,9 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await pen(200,180)
     assert.equal(await count(),3)
     const drag=async(x,y,u,v,hold=false)=>{
-      const rect=await page.locator('canvas').last().boundingBox()
-      const at=(x,y)=>[rect.x+x*rect.width/1200,rect.y+y*rect.height/640]
+      const rect=await page.locator('canvas:not(.ii-live):not(.ii-minimap)').last().boundingBox()
+      const {vw,vh}=await page.evaluate(()=>({vw:view.viewW||1200,vh:view.viewH||640}))
+      const at=(x,y)=>[rect.x+x*rect.width/vw,rect.y+y*rect.height/vh]
       await page.mouse.move(...at(x,y))
       await page.mouse.down()
       await page.mouse.move(...at(u,v),{steps:8})
@@ -522,9 +1270,9 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     assert.equal(await count(),12)
     await click('画笔')
     await click('切换纸张')
-    await click('放大书写')
+    assert.ok(await page.evaluate(()=>!!view.fullscreenDialog?.open))
     await drag(90,490,240,520)
-    await click('退出大画板')
+    await click('完成编辑')
     await page.waitForSelector('dialog',{state:'detached'})
     assert.equal(await count(),13)
     await page.evaluate(()=>{view.onunload();mount()})
@@ -584,8 +1332,9 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     assert.ok(Math.abs((await info()).mid[1]-105)<4)
     await page.evaluate(()=>setInput(view.board.plugin,profileKey,'tablet'))
     const tapPoint=async ([x,y])=>{
-      const r=await page.locator('canvas').last().boundingBox()
-      return {x:r.x+r.width*x/1200,y:r.y+r.height*y/640,id:7}
+      const r=await page.locator('canvas:not(.ii-live):not(.ii-minimap)').last().boundingBox()
+      const {vw,vh}=await page.evaluate(()=>({vw:view.viewW||1200,vh:view.viewH||640}))
+      return {x:r.x+r.width*x/vw,y:r.y+r.height*y/vh,id:7}
     }
     const tapMid=await tapPoint((await info()).mid)
     await page.touchscreen.tap(tapMid.x,tapMid.y)
@@ -721,10 +1470,13 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await click('图形模板')
     await click('链表')
     assert.equal((await lines()).length,14)
-    const nodeBox=await page.locator('canvas').boundingBox()
-    await page.mouse.click(nodeBox.x+nodeBox.width*230/1200,nodeBox.y+nodeBox.height*281/640)
+    const nodePt=await page.evaluate(()=>{
+      const r=view.canvas.getBoundingClientRect(),b=bounds([view.board.lines.find(l=>l.text==='data')])
+      return {x:r.left+((b.left+b.right)/2-view.x)*view.zoom*r.width/view.viewW,y:r.top+((b.top+b.bottom)/2-view.y)*view.zoom*r.height/view.viewH}
+    })
+    await page.mouse.click(nodePt.x,nodePt.y)
     assert.equal(await page.evaluate(()=>view.selection().length),4)
-    await page.mouse.dblclick(nodeBox.x+nodeBox.width*230/1200,nodeBox.y+nodeBox.height*281/640)
+    await page.mouse.dblclick(nodePt.x,nodePt.y)
     await page.locator('.ii-text textarea').fill('head')
     await click('保存文字')
     assert.ok(await page.evaluate(()=>view.board.lines.at(-1).text==='head'&&groupKey(view.board.lines.at(-1))===groupKey(view.board.lines[0])))
@@ -758,8 +1510,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await click('撤销')
     await page.evaluate(()=>setInput(view.board.plugin,profileKey,'tablet'))
     await page.setViewportSize({width:390,height:800})
-    const box=await page.locator('canvas').boundingBox()
-    const center={x:box.x+box.width*320/1200,y:box.y+box.height*260/640}
+    const center=await page.evaluate(()=>{
+      view.resizeCanvas()
+      const r=view.canvas.getBoundingClientRect()
+      return {x:r.left+(320-view.x)*view.zoom*r.width/view.viewW,y:r.top+(260-view.y)*view.zoom*r.height/view.viewH}
+    })
     await page.touchscreen.tap(center.x,center.y)
     assert.ok(await page.evaluate(()=>view.selection().length===1&&!view.copy.disabled))
     await page.getByLabel('选区操作',{exact:true}).selectOption('ink2')
@@ -780,8 +1535,8 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await click('矩形')
     console.log('PASS desktop delete, dash and dot SVG, phone selection, copy, touch cancel and drag')
     await click('适应全部')
-    assert.ok(await page.evaluate(()=>view.zoom>2&&view.world(600,320).every((v,i)=>Math.abs(v-[320,260][i])<2)))
-    await page.evaluate(()=>view.zoomTo(1,{x:600,y:320},{x:320,y:260}))
+    assert.ok(await page.evaluate(()=>view.zoom>2&&view.world(view.viewW/2,view.viewH/2).every((v,i)=>Math.abs(v-[320,260][i])<2)))
+    await page.evaluate(()=>view.zoomTo(1,{x:view.viewW/2,y:view.viewH/2},{x:320,y:260}))
     await click('整笔擦除')
     await drag(180,220,225,220)
     assert.equal(await count(),0)
@@ -792,13 +1547,16 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     assert.equal(await page.evaluate(()=>view.prefs.mode),'rect')
     await click('文本框')
     const tapAt=async(x,y)=>{
-      const r=await page.locator('canvas').boundingBox()
-      await page.touchscreen.tap(r.x+x*r.width/1200,r.y+y*r.height/640)
+      const pt=await page.evaluate(([x,y])=>{
+        const r=view.canvas.getBoundingClientRect()
+        return {x:r.left+(x-view.x)*view.zoom*r.width/view.viewW,y:r.top+(y-view.y)*view.zoom*r.height/view.viewH}
+      },[x,y])
+      await page.touchscreen.tap(pt.x,pt.y)
     }
     await tapAt(100,100)
     const label='树节点 <A> & "B"\n第 2 行 🌿'
-    await page.locator('dialog textarea').fill(label)
-    await page.locator('dialog select').first().selectOption('40')
+    await page.locator('dialog.ii-text textarea').fill(label)
+    await page.locator('dialog.ii-text select').first().selectOption('40')
     await click('保存文字')
     assert.equal((await lines())[0].text,label)
     assert.equal((await lines())[0].size,40)
@@ -807,8 +1565,8 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await click('编辑画板')
     await click('文本框')
     await tapAt(120,120)
-    assert.equal(await page.locator('dialog textarea').inputValue(),label)
-    await page.locator('dialog textarea').fill('更新')
+    assert.equal(await page.locator('dialog.ii-text textarea').inputValue(),label)
+    await page.locator('dialog.ii-text textarea').fill('更新')
     await click('保存文字')
     assert.equal((await lines())[0].text,'更新')
     await click('撤销')
@@ -838,7 +1596,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     assert.ok((await lines()).at(-1).points[0][0]>1200)
     assert.ok((await lines()).at(-1).points[0][1]>640)
     await click('适应全部')
-    assert.ok(await page.evaluate(()=>view.zoom<1&&view.canvas.width===2400&&view.canvas.height===1280))
+    assert.ok(await page.evaluate(()=>view.zoom<1&&view.canvas.width>=2400&&view.canvas.width<=3600&&view.canvas.height<=3600&&view.canvas.width*view.canvas.height<=8000000))
     assert.ok(await page.evaluate(()=>encode(decode(file.data))===file.data&&parseFrame(JSON.stringify({height:640,lines:view.board.lines}))[0].text==='更新'))
     await page.evaluate(()=>{view.onunload();mount()})
     assert.equal((await lines()).length,3)
@@ -853,7 +1611,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     const sendTouch=(type,touchPoints)=>cdp.send('Input.dispatchTouchEvent',{type,touchPoints})
     await sendTouch('touchStart',[{...first,id:1},{...second,id:2}])
     await sendTouch('touchEnd',[])
-    assert.ok(await page.evaluate(()=>!view.shapePage&&['pen','erase'].includes(view.prefs.mode)))
+    assert.ok(await page.evaluate(()=>!view.shapePage&&['select','erase'].includes(view.prefs.mode)))
     await click('图形')
     await click('椭圆')
     await touchPair('touchStart',50)
@@ -888,7 +1646,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       if(pathOf(id,true)!=="Inline Ink/"+id+".svg"||!other.legacy)throw Error("Legacy path")
       other.processor(id,document.body,{addChild:v=>{window.viewer=v;v.onload()}})
     })
-    await click('编辑画板')
+    await page.evaluate(()=>viewer.edit.click())
     assert.ok(await page.evaluate(()=>![view,viewer].some(v=>v.liveBtn||v.sendBtn)))
     await page.evaluate(()=>{
       window.writer=view.board.plugin
@@ -958,10 +1716,10 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await converged(4)
     await page.evaluate(()=>remote(stale))
     await page.waitForFunction(()=>decode(file.data).length===4)
-    await page.evaluate(()=>viewer.history(false))
+    await page.evaluate(()=>{viewer.history(false);viewer.board.submit()})
     await converged(3)
     assert.ok(await page.evaluate(()=>view.board.lines.some(l=>l.id===right.id)&&!view.board.lines.some(l=>l.id===left.id)))
-    await page.evaluate(()=>viewer.history(true))
+    await page.evaluate(()=>{viewer.history(true);viewer.board.submit()})
     await converged(4)
     await page.evaluate(()=>{
       viewer.board.change({remove:[left],add:[]})
@@ -975,9 +1733,54 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await page.waitForFunction(()=>view.board.error&&viewer.board.mirror.saveError&&viewer.board.outbox.length===1)
     await page.evaluate(()=>{window.fail=false;view.board.sync()})
     await converged(3)
-    await page.evaluate(()=>viewer.history(false))
+    await page.evaluate(()=>{viewer.history(false);viewer.board.submit()})
     await converged(2)
     console.log('PASS simultaneous strokes and erasers, independent undo/redo, stale SVG and failed save retry')
+    await page.evaluate(async()=>{
+      const pad=writer.session.pad,b=pad.board
+      writer.inputTablet=true
+      pad.draw()
+      pad.tools.get('pen').click()
+      const c=pad.canvas,r=c.getBoundingClientRect()
+      const send=(type,x)=>c.dispatchEvent(new PointerEvent(type,{pointerId:89,pointerType:'pen',
+        button:0,buttons:type==='pointerup'?0:1,pressure:.4,clientX:r.left+x,clientY:r.top+50,bubbles:true,cancelable:true}))
+      const process=b.vault.process
+      let writes=0
+      b.vault.process=async(...args)=>{writes++;return process(...args)}
+      const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+      window.wordIds=[]
+      try{
+        for(let i=0;i<10;i++){
+          send('pointerdown',60+i*8)
+          if(!pad.active)throw Error('blocked next letter '+i)
+          wordIds.push(pad.active.line.id)
+          send('pointermove',62+i*8)
+          await wait(25)
+          send('pointerup',65+i*8)
+          await wait(75)
+        }
+        if(writes||viewer.board.lines.length!==2||b.localDraft.add.length!==10||b.pending.length)throw Error('word sync '+[writes,viewer.board.lines.length,b.pending.length])
+        send('pointerdown',150)
+        await wait(650)
+        if(writes||!pad.active)throw Error('write interrupted pen')
+        wordIds.push(pad.active.line.id)
+        send('pointerup',160)
+        await wait(800)
+        if(writes||viewer.board.lines.length!==2||!writer.app.loadLocalStorage(b.draftKey))throw Error('draft leaked')
+        pad.done.click()
+        await wait(100)
+        if(writes!==1)throw Error('unexpected writes '+writes)
+      }finally{b.vault.process=process}
+    })
+    await converged(13)
+    await page.waitForFunction(()=>!writer.companion&&!reader.session.follow)
+    await page.evaluate(()=>{writer.inputTablet=false;writer.session.accompany()})
+    await page.waitForFunction(()=>reader.session.follow)
+    await page.evaluate(()=>reader.session.request(viewer.board))
+    await page.waitForFunction(()=>writer.session.pad?.editing)
+    await page.evaluate(()=>view.board.change({remove:view.board.lines.filter(l=>wordIds.includes(l.id)),add:[]}))
+    await converged(2)
+    console.log('PASS paired tablet strokes stay local until Done')
     // Block the actual SVG write, not the network. Exercise both ends of a
     // live WebRTC session, including more edits than the transmission window.
     await page.evaluate(()=>{
@@ -1016,22 +1819,26 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       window.finishHeld=writerPen(125,false)
       if(getComputedStyle(viewer.info).pointerEvents!=='none'||getComputedStyle(pad.info).pointerEvents!=='none')throw Error('status blocks ink')
     })
-    await page.waitForFunction(()=>view.board.lines.length===38&&viewer.board.mirror.sent.size===32)
     await page.evaluate(()=>{
-      if(viewer.board.outbox.length!==36||!writer.session.pad.active||viewer.board.waiting||view.board.waiting)throw Error('premature ack or interrupted pen')
-      if(!patches.length||patches.some(([splice,n])=>!splice||n>6))throw Error('unexpected snapshot '+JSON.stringify(patches))
+      if(viewer.board.outbox.length||viewer.board.lines.length!==38||view.board.lines.length!==6)throw Error('draft sent before Done')
       finishHeld()
+      viewer.done.click()
+    })
+    await page.waitForFunction(()=>view.board.lines.length===43&&viewer.board.outbox.length===1&&patches.length>0)
+    await page.evaluate(()=>{
+      if(viewer.board.lines.length!==38||!patches.length)throw Error('unsubmitted writer strokes leaked '+JSON.stringify([viewer.board.lines.length,patches]))
+      writer.session.pad.board.submit()
       resumeWrites()
     })
     await converged(43)
     await page.evaluate(()=>{
       if(!inkIds.every(id=>view.board.lines.some(l=>l.id===id)))throw Error('missing stroke after save')
-      viewer.history(false)
+      viewer.history(false);viewer.board.submit()
     })
     await converged(42)
     await page.evaluate(()=>view.board.change({remove:view.board.lines.filter(l=>inkIds.includes(l.id)),add:[]}))
     await converged(2)
-    console.log('PASS 41 paired pen strokes, held SVG write, in-flight window, incremental frames and undo')
+    console.log('PASS 41 isolated paired pen strokes, held SVG write, Done and undo')
     await page.evaluate(()=>{
       const s=writer.session
       if(!s.companion.open||s.pad.board!==view.board)throw Error('companion')
@@ -1067,7 +1874,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       if(reader.session!==connected)throw Error('changed connection')
       const edge=routeInfo(decode(vault.getAbstractFileByPath(secondView.board.path).data)[0])
       if(edge?.heads!=='both'||edge.mid.join()!=='271,140')throw Error('remote curve')
-      viewer.history(false)
+      viewer.history(false);viewer.board.submit()
       secondView.onunload()
     })
     await page.waitForFunction(()=>viewer.board.mirror.lines.length===2&&!viewer.board.outbox.length&&!writer.session.streams.has(secondView.board.path))
@@ -1091,10 +1898,12 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await page.evaluate(()=>{
       for(const v of [newMac,newPad])v.board.change({remove:[],add:[stroke()]})
     })
-    await page.waitForFunction(()=>[newMac,newPad].every(v=>reader.boards.get(v.board.path)?.mirror?.lines?.length===1&&decode(vault.getAbstractFileByPath(v.board.path).data).length===1))
+    await page.waitForFunction(()=>[newMac,newPad].every(v=>!v.board.outbox.length&&reader.boards.get(v.board.path)?.mirror?.lines?.length===1&&decode(vault.getAbstractFileByPath(v.board.path).data).length===1))
     await page.evaluate(()=>{
       if(connected!==reader.session||viewer.board.lines.length!==2)throw Error('new board isolation')
       newMac.pasteObjects({lines:diagram('tree',newMac.ctx),index:0})
+      if(newMac.board.outbox.length||writer.boards.get(newMac.board.path).lines.length!==1)throw Error('template sent before Done')
+      newMac.done.click()
     })
     await page.waitForFunction(()=>newMac.board.lines.length===21&&!newMac.board.outbox.length&&writer.boards.get(newMac.board.path).lines.length===21)
     await page.evaluate(()=>{
@@ -1103,18 +1912,32 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       newMac.onunload();newPad.onunload()
     })
     console.log('PASS new boards inserted on either peer before file sync, same connection')
+    await page.evaluate(()=>{
+      if(!reader.session?.peerInfo?.decimal||!writer.session?.peerInfo?.decimal)throw Error('missing peer capability negotiation')
+      if(reader.statusBarEl?.dataset.conn!=='connected'||!viewer.info.classList.contains('ii-connected'))throw Error('missing connected status UI')
+      // Verify legacy peer compatibility: quantize 1-decimal strokes when peer lacks decimal support.
+      const dec=[{id:uid(),color:colors[0],width:4,points:[[10.4,20.6],[30.5,40.2]]}]
+      const q=quantizeLines(dec)
+      if(!q[0].points.every(pt=>pt.every(Number.isInteger))||q[0].points[0].join()!=='10,21')throw Error('legacy wire quantization')
+    })
+    // One-sided disconnect must cleanly disconnect BOTH peers without leaving the other in a reconnect loop.
     await page.evaluate(async()=>{await writer.update({live:false})})
     await page.waitForFunction(()=>!reader.session&&!writer.session)
-    await page.evaluate(()=>writer.update({live:true}))
-    await page.waitForFunction(()=>writer.session?.paired&&viewer.board.mirror?.lines?.length===2,null,{timeout:25000})
-    console.log('PASS parallel boards, independent close and single-device restart')
-    await page.evaluate(()=>disconnect(reader,true))
-    await page.waitForFunction(()=>!writer.session&&!reader.session)
     await page.evaluate(()=>{
-      if(localDevice(reader)||!localDevice(writer))throw Error('forget')
-      disconnect(writer,true)
+      if(!reader.offline||reader.link||reader.statusBarEl?.dataset.conn!=='offline')throw Error('peer did not stop cleanly on one-sided disconnect')
     })
-    console.log('PASS QR decode, encrypted vault signaling, device persistence, companion, deferred switch, automatic reconnect, forget')
+    await page.evaluate(async()=>{
+      await writer.update({live:true})
+      connectDevice(reader,localDevice(reader))
+    })
+    await page.waitForFunction(()=>writer.session?.paired&&reader.session?.paired&&viewer.board.mirror?.lines?.length===2,null,{timeout:25000})
+    console.log('PASS parallel boards, connected status UI, legacy wire compatibility and one-sided disconnect')
+    await page.evaluate(()=>disconnect(reader,true))
+    await page.waitForFunction(()=>!writer.session&&!reader.session&&!localDevice(writer))
+    await page.evaluate(()=>{
+      if(localDevice(reader)||localDevice(writer)||!reader.statusBarEl?.hidden)throw Error('two-way forget failed')
+    })
+    console.log('PASS QR decode, encrypted vault signaling, device persistence, companion, deferred switch, automatic reconnect, two-way forget')
     const liveTest=process.env.SKETCHLEAF_LIVE==='1'
     const home=require('node:os').homedir()+'/.config/sketchleaf/'
     const origin=liveTest?fs.readFileSync(home+'origin','utf8').trim():'https://demo.example.workers.dev'
@@ -1173,9 +1996,13 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       for(let i=0;i<5;i++)viewer.board.change({remove:[],add:[stroke()]})
       writer.session.stop()
       reader.session.stop()
+      const b=viewer.board
+      if(!b.canQueueInk)throw Error('paired replay queue unavailable')
+      b.change({remove:[],add:[stroke()]},true,true)
+      if(b.outbox.length!==6)throw Error('missing offline ink')
     })
     await page.waitForFunction(()=>writer.session?.paired&&reader.session?.paired&&viewer.board.mirror,null,{timeout:25000})
-    await converged(7).catch(async e=>{
+    await converged(8).catch(async e=>{
       console.log(await page.evaluate(()=>[view,viewer].map(v=>[v.board.lines.length,v.board.outbox.length,v.board.error,v.board.plugin.session?.paired,v.board.mirror?.sender,v.board.pending.length])))
       throw e
     })
