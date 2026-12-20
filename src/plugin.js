@@ -1,4 +1,5 @@
 async function mirrorTest(plugin){
+  const {t}=settingsLocale(plugin)
   const endpoint=()=>({app:plugin.app,boards:new Map()})
   const writer=endpoint(),viewer=endpoint()
   function board(device,id){
@@ -33,6 +34,7 @@ async function mirrorTest(plugin){
   }finally{window.clearTimeout(timer);tx.stop();rx.stop()}
 }
 async function diagnose(plugin){
+  const {t,tr,chinese}=settingsLocale(plugin)
   const el=currentDoc().body.createDiv({cls:'ii-diagnostic'})
   const board=new Board(Object.assign(Object.create(plugin),{options:{...defaults,live:plugin.options.live}}),uid())
   board.diagnostic=true
@@ -184,7 +186,7 @@ async function diagnose(plugin){
       const message=await viewer.open(await writer.seal({probe}))
       check(message?.probe===probe,tr('设备配对加密','Pairing encryption'))
       const qr=el.createEl('canvas')
-      drawQR(qr,'obsidian://sketchleaf-pair?key='+key+'&until='+(Date.now()+180000))
+      drawQR(qr,'obsidian://sketchleaf-lan?key='+key+'&until='+(Date.now()+180000)+'&lan=192.168.1.2%3A50123')
       check(qr.width>100&&qr.width===qr.height,tr('二维码','QR'))
       result+=tr('、二维码与加密配对',' · QR and encryption')
       await mirrorTest(plugin)
@@ -221,7 +223,7 @@ class SketchleafSettings extends PluginSettingTab {
     }
   }
   getSettingDefinitions(){
-    const p=this.plugin,label=tr,groups=[]
+    const p=this.plugin,{tr:label,t,value:language}=settingsLocale(p),groups=[]
     const heading=(cn,en)=>groups.push({type:'group',heading:label(cn,en),items:[]})
     const item=(cn,en,desc,help)=>{
       const row={name:label(cn,en),desc:label(desc,help)}
@@ -237,6 +239,14 @@ class SketchleafSettings extends PluginSettingTab {
       c.setValue(String(p.options[key])).onChange(value=>p.update({[key]:Number(value)}))
     })
     heading('本机操作','Input on this device')
+    item('设置语言','Settings language','仅影响本机的设置、配对和自检，不改变画板工具栏语言。','Applies to settings, pairing and diagnostics on this device. Board tools follow Obsidian.').addDropdown(c=>{
+      c.addOption('auto',label('跟随 Obsidian','Follow Obsidian')).addOption('zh','简体中文').addOption('en','English')
+      c.setValue(language).onChange(value=>{
+        try{p.app.saveLocalStorage(settingsLanguageKey,value)}
+        catch{new Notice(label('设置语言未保存','Could not save settings language'))}
+        this.refreshControls()
+      })
+    })
     item('操作模式','Input mode','仅保存在本机。电脑支持快捷键和鼠标中键，平板用笔绘图，单指平移，双指缩放。','Local only. Desktop adds shortcuts and middle drag. Draw with a pen on tablets. Drag with one finger and pinch to zoom.').addDropdown(c=>{
       c.addOption('auto',label('自动识别','Automatic')).addOption('desktop',label('电脑 · 鼠标和键盘','Desktop · Mouse and keyboard')).addOption('tablet',label('平板 · 手指和笔','Tablet · Touch and pen'))
       c.setValue(profileName(p)).onChange(mode=>{setInput(p,profileKey,mode);this.refreshControls()})
@@ -255,8 +265,8 @@ class SketchleafSettings extends PluginSettingTab {
       })
     }
     heading('画板默认值','Board defaults')
-    pick('paper',papers,'纸张','Paper','单独换过纸张的画板会保留原来的选择。','Boards with a local paper override keep it.')
-    pick('ink',pens,'画笔颜色','Pen color','重新打开画板后生效。','Applies when you reopen a board.')
+    pick('paper',paperNames.map(t),'纸张','Paper','单独换过纸张的画板会保留原来的选择。','Boards with a local paper override keep it.')
+    pick('ink',penNames.map(t),'画笔颜色','Pen color','重新打开画板后生效。','Applies when you reopen a board.')
     pick('width',{2:t('细'),4:t('中'),8:t('粗')},'笔画粗细','Stroke width','只影响之后绘制的笔迹。','Applies to new strokes after reopening a board.')
     toggle('openNew','插入后直接编辑','Edit new boards immediately','关闭后需点击画板右下角的编辑按钮。','Turn off to start in viewing mode.')
     heading('书写','Drawing')
@@ -266,7 +276,7 @@ class SketchleafSettings extends PluginSettingTab {
     heading('跨设备','Devices')
     toggle('live','双向实时编辑','Live editing','点完成后发送本机草稿，由扫码设备保存。关闭保留配对。','Tap Done to send local edits. The scanning device saves. Turning this off keeps the pairing.')
     groups.at(-1).items.push({
-      name:tr('配对与维护','Pairing and maintenance'),
+      name:label('配对与维护','Pairing and maintenance'),
       aliases:['Cloudflare','QR','WebRTC','Diagnostics','Reset','自检','重置','配对','自动重连'],
       render:setting=>{
         setting.settingEl.classList.add('ii-settings-host')
@@ -284,7 +294,7 @@ class SketchleafSettings extends PluginSettingTab {
     return groups
   }
   renderDevices(el){
-    const p=this.plugin,label=tr
+    const p=this.plugin,{tr:label}=settingsLocale(p)
     const item=(cn,en,desc,help)=>new Setting(el).setName(label(cn,en)).setDesc(label(desc,help))
     const section=(cn,en)=>{
       const box=el.createEl('details',{cls:'ii-settings-more'})
@@ -313,9 +323,10 @@ class SketchleafSettings extends PluginSettingTab {
       .setDesc(label('移除前请先确认改动已保存。','Wait for saved changes before removing.'))
       .addButton(btn=>btn.setButtonText(label('移除配对','Forget')).onClick(()=>disconnect(p,true)))
     const canConfigure=!!require('obsidian').Platform?.isDesktopApp&&!!p.app.secretStorage
-    if(canConfigure){
+    let relayFields
+    const createRelayFields=()=>{
       let origin,key
-      const config=new Setting(more).setName(label('私有中继','Private relay'))
+      const config=new Setting(more).setName(label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)'))
         .setDesc(label('可选。输入自己的 Worker 地址及密钥，保存在 Obsidian 密钥存储。请先断开连接。','Optional. Disconnect first. Save your Worker origin and key in Obsidian secret storage.'))
       config.settingEl.classList.add('ii-relay-fields')
       const files=config.settingEl.createEl('input',{attr:{type:'file',multiple:''}})
@@ -342,31 +353,58 @@ class SketchleafSettings extends PluginSettingTab {
             new Notice(label('已保存私有中继','Private relay saved'))
           }catch{new Notice(label('请断开连接，核对中继地址、64 位十六进制密钥和密钥存储','Disconnect and check the origin, 64-digit hex key and secret storage'))}
         }))
+      return config.settingEl
     }
-    const cloud=p.owner&&new Setting(more).setName(label('Cloudflare 快速配对','Cloudflare pairing'))
-      .setDesc(label('关闭后通过仓库同步连接信息。','Turn off to use vault signaling.'))
-      .addToggle(c=>c.setValue(useWorker(p)).onChange(on=>p.app.saveLocalStorage('sketchleaf:vault-only',on?'no':'yes')))
+    const desktop=!!require('obsidian').Platform?.isDesktopApp
+    let method,network
+    if(desktop){
+      method=new Setting(more).setName(label('新配对方式','New pairing method'))
+        .setDesc(label('仅用于新配对，默认使用局域网直连。','Applies to new pairings. Local network is the default.'))
+        .addDropdown(c=>{
+          c.addOption('lan',label('局域网直连（默认）','Local network (default)'))
+          if(canConfigure||p.owner)c.addOption('worker',label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)'))
+          c.setValue(pairingMethod(p)).onChange(value=>{p.app.saveLocalStorage(pairingPreference,value);p.refreshSession?.()})
+        })
+      let addresses=[]
+      try{addresses=lanAddresses()}catch{ /* The QR dialog reports unavailable network interfaces. */ }
+      if(addresses.length>1)network=new Setting(more).setName(label('局域网地址','Local network address')).addDropdown(c=>{
+        for(const ip of addresses)c.addOption(ip,ip)
+        const saved=p.app.loadLocalStorage('sketchleaf:lan-ip')
+        c.setValue(addresses.includes(saved)?saved:addresses[0]).onChange(ip=>p.app.saveLocalStorage('sketchleaf:lan-ip',ip))
+      })
+    }
     p.refreshSession=()=>{
       const session=p.session,paired=!!p.device,active=!!session||!!p.link,enabled=p.options.live
       const mobile=!!require('obsidian').Platform?.isMobile
       device.settingEl.hidden=!enabled
       companion.settingEl.hidden=!enabled||!session?.paired||!session.sender||!!p.companion
-      more.hidden=!enabled||(!paired&&!canConfigure&&(!cloud||active))
-      reconnect.settingEl.hidden=forget.settingEl.hidden=!paired
-      if(cloud)cloud.settingEl.hidden=paired||active
+      more.hidden=!enabled||(!paired&&!desktop)
+      const retired=retiredPair(p.device)
+      forget.settingEl.hidden=!paired
+      reconnect.settingEl.hidden=!paired||retired
+      if(method)method.settingEl.hidden=paired||active
+      const mode=p.device||p.link?.device||session?.link?.device
+      const choice=mode?(mode.cloud?'worker':mode.lan?'lan':null):pairingMethod(p)
+      if(network)network.settingEl.hidden=paired||active||choice!=='lan'
+      if(canConfigure&&enabled&&choice==='worker'){
+        relayFields??=createRelayFields()
+      }else if(relayFields){
+        relayFields.remove()
+        relayFields=null
+      }
       auto.setValue(!!p.device?.auto)
-      primary.buttonEl.hidden=mobile&&!paired&&!active
+      primary.buttonEl.hidden=retired||mobile&&!paired&&!active
       primary.setButtonText(active?(session?.paired?label('断开','Disconnect'):label('取消','Cancel')):
         paired?label('连接','Connect'):label('显示二维码','Show QR'))
-      const peer=peerDetail(session)
+      const peer=peerDetail(session,label)
       const compatNote=session?.paired&&!session.peerInfo?.decimal?label(' · 对端为旧版，已启用兼容模式',' · Legacy peer compatibility active'):''
-      const state=p.link?.status||(session?.paired?
+      const state=p.link?.statusFor?.(label)||p.link?.status||(session?.paired?
         label('已连接 · '+peer+' · 全部画板自动同步'+compatNote,'Connected · '+peer+' · All boards sync automatically'+compatNote):
         active?label('正在连接…','Connecting…'):paired?label('已配对 · 未连接','Paired · Offline'):
         mobile?label('用相机扫描 Mac 上的二维码。','Scan the QR on Mac with Camera.'):
-        label('两端打开同一仓库，连接同一 Wi-Fi 后扫码。','Scan on the same Wi-Fi with the same vault open.'))
+        label('两端打开同一仓库，连接可互通的局域网后扫码。','Scan on the same local network with the same vault open.'))
       device.settingEl.dataset.conn=session?.paired?'connected':active?'connecting':paired?'offline':'unpaired'
-      device.setDesc(state)
+      device.setDesc(retired?retiredHelp(label):mode?state+' · '+(mode.lan?label('局域网直连','Local network'):label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)')):state)
     }
     p.refreshSession()
     const maintenance=section('自检与重置','Diagnostics and reset')
@@ -399,7 +437,7 @@ module.exports=class Sketchleaf extends Plugin {
     el.textContent=''
     el.createEl('span',{cls:'ii-status-dot'})
     el.createEl('span').textContent=text
-    el.title=state==='connected'?tr('已连接 '+peerDetail(session)+' · 点击管理或断开','Connected to '+peerDetail(session)+' · Click to manage'):
+    el.title=retiredPair(this.device)?retiredHelp(tr):state==='connected'?tr('已连接 '+peerDetail(session)+' · 点击管理或断开','Connected to '+peerDetail(session)+' · Click to manage'):
       state==='connecting'?(this.link?.status||tr('正在连接…','Connecting…')):
       tr('已配对（未连接）· 点击重连或管理','Paired (offline) · Click to reconnect')
   }
@@ -412,7 +450,7 @@ module.exports=class Sketchleaf extends Plugin {
     }
     const menu=new Menu()
     const session=this.session,active=!!session||!!this.link,paired=!!this.device
-    const summary=session?.paired?tr('已连接：'+peerDetail(session),'Connected: '+peerDetail(session)):
+    const summary=retiredPair(this.device)?tr('旧配对方式已停用','Pairing method retired'):session?.paired?tr('已连接：'+peerDetail(session),'Connected: '+peerDetail(session)):
       active?(this.link?.status||tr('正在连接…','Connecting…')):
       paired?tr('已配对 · 当前未连接','Paired · Offline'):tr('未配对设备','Not paired')
     menu.addItem(item=>item.setTitle(summary).setDisabled(true))
@@ -423,7 +461,7 @@ module.exports=class Sketchleaf extends Plugin {
     }else if(active){
       menu.addItem(item=>item.setTitle(tr('取消连接','Cancel connection')).setIcon('x').onClick(()=>disconnect(this)))
     }else if(paired){
-      menu.addItem(item=>item.setTitle(tr('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
+      if(!retiredPair(this.device))menu.addItem(item=>item.setTitle(tr('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
     }else{
       menu.addItem(item=>item.setTitle(tr('显示配对二维码','Show pairing QR')).setIcon('qr-code').onClick(()=>deviceDialog(this)))
     }
@@ -453,7 +491,7 @@ module.exports=class Sketchleaf extends Plugin {
       delete snapshot.live
     }catch{ /* The live preference remains in the plugin settings as a fallback. */ }
     this.saving=Promise.resolve(this.saving).then(()=>this.saveData(snapshot)).catch(()=>{
-      new Notice(chinese?'设置未保存，请检查仓库写入权限。':'Could not save settings. Check vault write access.')
+      new Notice(settingsLocale(this).tr('设置未保存，请检查仓库写入权限。','Could not save settings. Check vault write access.'))
     })
     await this.saving
   }
@@ -472,13 +510,18 @@ module.exports=class Sketchleaf extends Plugin {
     this.inputTablet=tabletMode(this)
     this.owner=loadOwner(this.app)
     this.device=localDevice(this)
+    if(retiredPair(this.device))this.offline=true
     if(this.addStatusBarItem){
       this.statusBarEl=this.addStatusBarItem()
       this.statusBarEl.classList.add('ii-statusbar','mod-clickable')
       this.statusBarEl.addEventListener('click',e=>this.showConnectionMenu(e))
       this.updateStatusBar()
     }
-    this.registerObsidianProtocolHandler?.('sketchleaf-pair',args=>deviceDialog(this,args))
+    this.registerObsidianProtocolHandler?.('sketchleaf-pair',args=>{if(args.lan===undefined)deviceDialog(this,args)})
+    this.registerObsidianProtocolHandler?.('sketchleaf-lan',args=>{
+      if(validLan(args.lan)&&isSecret(args.key))deviceDialog(this,args)
+      else new Notice(tr('无效的局域网二维码','Invalid LAN QR code'))
+    })
     if(this.options.live&&this.device?.auto)connectDevice(this,this.device)
     this.addSettingTab(new SketchleafSettings(this))
     const vault=this.app.vault

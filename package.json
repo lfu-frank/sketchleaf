@@ -11,7 +11,7 @@
     "playwright": "^1.65.1",
     "qrcode-generator": "^2.0.4"
   },
-  "version": "0.43.1",
+  "version": "0.44.3",
   "author": "franklin",
   "license": "MIT"
 }

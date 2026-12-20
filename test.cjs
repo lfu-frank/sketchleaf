@@ -17,21 +17,9 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     await page.addStyleTag({path:asset('styles.css')})
-    await page.evaluate(()=>{
-      const block=document.createElement('div')
-      block.className='cm-preview-code-block cm-lang-inline-ink'
-      block.innerHTML='<div class="ii-board sketchleaf-board"></div><div class="embed-actions"><button class="edit-block-button"></button></div>'
-      document.body.appendChild(block)
-      const visible=()=>!!block.querySelector('button').getClientRects().length
-      if(visible()||block.lastElementChild.getClientRects().length)throw Error('画板右上角仍有遮挡')
-      block.classList.replace('cm-lang-inline-ink','cm-lang-mermaid')
-      if(!visible())throw Error('其他代码块按钮被隐藏')
-      block.classList.replace('cm-lang-mermaid','cm-lang-inline-ink')
-      block.firstElementChild.remove()
-      if(!visible())throw Error('未渲染的画板无法编辑源码')
-      block.remove()
-    })
-    console.log('PASS scoped native edit control')
+    const cssText=fs.readFileSync(asset('styles.css'),'utf8')
+    assert.equal(/(column-gap|display:\s*contents|!important|:has\()/.test(cssText),false,'styles.css must stay free of community CSS lint warnings')
+    console.log('PASS styles.css lint guard (W1-W4)')
     await page.evaluate(()=>{
       HTMLElement.prototype.createEl=function(tag,opts={}){
         const el=document.createElement(tag)
@@ -66,7 +54,17 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
           setHeading(){return this}
           addButton(fn){const buttonEl=this.settingEl.createEl('button');fn({buttonEl,setButtonText(t){buttonEl.textContent=t;return this},onClick(f){buttonEl.onclick=f;return this}});return this}
           addToggle(fn){fn({setValue(){return this},onChange(){return this},addOption(){return this}});return this}
-          addDropdown(fn){return this.addToggle(fn)}
+          addDropdown(fn){
+            const row=this.settingEl
+            row.choices={}
+            fn({addOption(k,v){row.choices[k]=v;return this},setValue(v){row.selected=v;return this},onChange(f){row.choose=f;return this}})
+            return this
+          }
+          addText(fn){
+            const inputEl=this.settingEl.createEl('input')
+            fn({inputEl,setPlaceholder(v){inputEl.placeholder=v;return this},setValue(v){inputEl.value=v;return this},getValue(){return inputEl.value}})
+            return this
+          }
         },
         PluginSettingTab:class{},getLanguage:()=>document.documentElement.lang||'zh',
         Plugin:class{
@@ -81,7 +79,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
           registerMarkdownCodeBlockProcessor(k,p){if(k==="sketchleaf")this.processor=p;else this.legacy=p}
         },
         MarkdownRenderChild:class{constructor(el){this.containerEl=el}load(){this.onload()}unload(){this.onunload()}},
-        TFile,setIcon(){},Notice:class{constructor(s){if(s.startsWith("恢复副本已保存到仓库根目录"))return;if(!s.includes("自检通过")&&!["已退出实时预览，显示本机 SVG","连接已断开","设备已连接","连接已结束","对端已断开连接","对端已移除配对"].includes(s))throw Error(s)}}
+        TFile,setIcon(){},Notice:class{constructor(s){if(s.startsWith("恢复副本已保存到仓库根目录"))return;if(!s.includes("自检通过")&&!["已退出实时预览，显示本机 SVG","连接已断开","设备已连接","连接已结束","对端已断开连接","对端已移除配对","当前环境不支持直接写入图片剪贴板，已改为下载 PNG"].includes(s))throw Error(s)}}
       })
     })
     await page.addScriptTag({content:fs.readFileSync(asset('main.js'),'utf8')})
@@ -226,7 +224,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       cleanup()
       if(host.querySelectorAll('.ii-device-settings').length!==1||!plugin.refreshSession)throw Error('duplicate device settings or stale cleanup')
       if(visible()!=='显示二维码'||el.innerText.includes('伴随模式'))throw Error('unpaired UI '+visible())
-      plugin.device={sender:false,auto:true}
+      plugin.device={sender:false,auto:true,lan:'192.168.1.2:50123'}
       plugin.refreshSession()
       if(visible()!=='连接')throw Error('paired UI')
       plugin.session={sender:false,paired:true}
@@ -240,6 +238,72 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       plugin.tab.hide()
       el.remove()
       console.log('PASS contextual pairing settings')
+      const base=window.require
+      window.require=name=>({...base(name),Platform:{isDesktopApp:true}})
+      const desktop=new module.exports(),prefs=new Map()
+      desktop.app={...desktop.app,vault:{...vault,on(){}},secretStorage:{getSecret(){return null}},loadLocalStorage:k=>prefs.get(k),saveLocalStorage:(k,v)=>prefs.set(k,v)}
+      await desktop.onload()
+      const root=desktop.tab.containerEl=document.body.createDiv()
+      root.empty=()=>root.replaceChildren()
+      desktop.tab.display()
+      const selector=[...root.querySelectorAll('span')].find(x=>x.textContent==='新配对方式').parentElement
+      const checkRelay=expected=>{
+        if(root.querySelectorAll('.ii-relay-fields').length!==Number(expected)||
+          !!root.querySelector('input[type=password]')!==expected||root.textContent.includes('导入旧配置')!==expected)throw Error('Worker field visibility')
+      }
+      checkRelay(false)
+      selector.choose('worker')
+      checkRelay(true)
+      desktop.refreshSession()
+      checkRelay(true)
+      desktop.owner={origin:'https://demo.example.workers.dev',secret:randomSecret()}
+      if('vault' in selector.choices)throw Error('retired pairing offered')
+      selector.choose('lan')
+      checkRelay(false)
+      desktop.device={cloud:desktop.owner.origin,auto:true}
+      desktop.refreshSession()
+      checkRelay(true)
+      desktop.device={auto:true}
+      desktop.refreshSession()
+      checkRelay(false)
+      const setting=name=>[...root.querySelectorAll('span')].find(x=>x.textContent===name)?.parentElement
+      if(!root.textContent.includes('旧配对方式已停用'))throw Error('missing migration notice')
+      const old={key:randomSecret(),sender:false,auto:true,queueId:uid()}
+      prefs.set(deviceKey,JSON.stringify(old))
+      prefs.set(pairingPreference,'vault')
+      const migrated=new module.exports()
+      migrated.app=desktop.app
+      await migrated.onload()
+      if(migrated.link||!migrated.offline||localDevice(migrated).queueId!==old.queueId||pairingMethod(migrated)!=='lan')throw Error('legacy pairing migration')
+      migrated.onunload()
+      prefs.delete(deviceKey)
+      desktop.device={key:randomSecret(),sender:false,lan:'192.168.1.2:50123'}
+      const link=desktop.link=new DeviceLink(desktop,desktop.device)
+      setting('设置语言').choose('en')
+      if(setting('Settings language')?.selected!=='en'||!root.textContent.includes('Reconnecting')||
+        !root.textContent.includes('Run checks')||setting('Paper')?.choices[0]!=='Dots'||
+        setting('Pen color')?.choices[0]!=='Black'||setting('Stroke width')?.choices[4]!=='Medium')throw Error('English settings')
+      desktop.tab.display()
+      if(desktop.link!==link||!setting('Settings language')||prefs.get(settingsLanguageKey)!=='en')throw Error('language persistence')
+      link.close()
+      desktop.device=null
+      desktop.refreshSession()
+      setting('New pairing method').choose('worker')
+      if(!root.textContent.includes('Import files')||!root.textContent.includes('Save relay'))throw Error('English Worker')
+      document.documentElement.lang='en'
+      setting('Settings language').choose('zh')
+      checkRelay(true)
+      if(setting('纸张')?.choices[0]!=='点阵'||!root.textContent.includes('运行自检'))throw Error('Chinese override')
+      setting('设置语言').choose('auto')
+      if(!setting('Settings language')||prefs.get(pairingPreference)!=='worker')throw Error('Follow Obsidian')
+      document.documentElement.lang='zh'
+      desktop.tab.display()
+      if(setting('设置语言')?.selected!=='auto')throw Error('Chinese host')
+      console.log('PASS settings language switching, option labels, persisted choice and connection continuity')
+      desktop.tab.hide()
+      root.remove()
+      window.require=base
+      console.log('PASS Cloudflare settings visibility for first setup, method switches and stored pairings')
       await plugin.update({paper:2,width:8,ink:2,finger:true,openNew:false,live:false,pressure:false,straighten:false})
       const copied=new module.exports()
       copied.app.vault={...vault,on(){}}
@@ -259,6 +323,107 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       window.mount=()=>plugin.processor(block.trim().split('\n')[1],document.body,{addChild:v=>{window.view=v;v.onload()}})
       mount()
     })
+    await page.evaluate(async()=>{
+      const flush=()=>new Promise(r=>setTimeout(r,20))
+      for(const lang of ['cm-lang-sketchleaf','cm-lang-inline-ink']){
+        const block=document.createElement('div')
+        block.className='cm-preview-code-block '+lang
+        const mountEl=document.createElement('div')
+        const actions=document.createElement('div')
+        actions.className='embed-actions'
+        const editBtn=document.createElement('button')
+        editBtn.className='edit-block-button'
+        editBtn.textContent='Edit'
+        actions.appendChild(editBtn)
+        block.append(mountEl,actions)
+        document.body.appendChild(block)
+        let scoped
+        view.board.plugin.processor(view.board.id,mountEl,{addChild:v=>{scoped=v;v.onload()}})
+        const btnVisible=el=>!!el.getClientRects().length
+        if(btnVisible(editBtn)||btnVisible(actions))throw Error('画板右上角仍有遮挡: '+lang)
+        const sibling=document.createElement('button')
+        sibling.className='other-plugin-btn'
+        sibling.textContent='Other'
+        actions.appendChild(sibling)
+        await flush()
+        if(btnVisible(editBtn)||!btnVisible(actions)||!btnVisible(sibling))throw Error('相邻插件按钮被隐藏: '+lang)
+        sibling.remove()
+        await flush()
+        if(btnVisible(actions))throw Error('单按钮容器未重新隐藏: '+lang)
+        block.classList.replace(lang,'cm-lang-mermaid')
+        await flush()
+        if(!btnVisible(editBtn))throw Error('其他代码块按钮被隐藏: '+lang)
+        block.classList.replace('cm-lang-mermaid',lang)
+        await flush()
+        if(btnVisible(editBtn))throw Error('切回画板语言后未隐藏原生按钮: '+lang)
+        scoped.onunload()
+        if(!btnVisible(editBtn)||block.classList.contains('ii-has-board'))throw Error('卸载画板后未恢复原生按钮: '+lang)
+        block.remove()
+      }
+      // W3: grab cursor overrides --ii-cursor without !important
+      view.canvas.style.setProperty('--ii-cursor','crosshair')
+      if(getComputedStyle(view.canvas).cursor!=='crosshair')throw Error('base --ii-cursor failed')
+      view.root.classList.add('ii-grab')
+      if(getComputedStyle(view.canvas).cursor!=='grab')throw Error('grab cursor override failed')
+      view.root.classList.remove('ii-grab')
+      if(getComputedStyle(view.canvas).cursor!=='crosshair')throw Error('grab cursor restore failed')
+      // W4: dark desktop dialog class without :has()
+      const dlg=document.createElement('dialog')
+      dlg.className='ii-desktop-dialog ii-dark-dialog'
+      document.body.appendChild(dlg)
+      const bg=getComputedStyle(dlg).backgroundColor
+      dlg.remove()
+      if(bg!=='rgb(30, 35, 44)')throw Error('dark desktop dialog background mismatch: '+bg)
+      // R3: clipboard isolation + fallback when denied
+      let sysReads=0,sysWrites=0,downloads=0
+      const origClip=Object.getOwnPropertyDescriptor(navigator,'clipboard')
+      const origClick=HTMLAnchorElement.prototype.click
+      HTMLAnchorElement.prototype.click=function(){if(this.download)downloads++}
+      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{
+        read:async()=>{sysReads++;throw Error('denied')},
+        readText:async()=>{sysReads++;throw Error('denied')},
+        write:async()=>{sysWrites++;throw Error('denied')},
+        writeText:async()=>{sysWrites++;throw Error('denied')}
+      }})
+      try{
+        // Internal board clipboard never touches navigator.clipboard, and plain inputs are not intercepted
+        const prevEditing=view.editing
+        view.editing=true
+        const sample={points:[[10,10],[60,10]],color:colors[0],width:4,marker:false,id:uid()}
+        view.board.lines.push(sample)
+        view.selected.add(sample.id)
+        view.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'c',metaKey:true,bubbles:true,cancelable:true}))
+        if(!view.board.plugin.objectClip||sysReads||sysWrites)throw Error('internal copy touched system clipboard')
+        const plain=document.createElement('textarea')
+        document.body.appendChild(plain)
+        const plainEv=new Event('copy',{bubbles:true,cancelable:true})
+        plain.dispatchEvent(plainEv)
+        plain.remove()
+        if(plainEv.defaultPrevented)throw Error('plain text copy was intercepted')
+        view.board.plugin.objectClip=null
+        view.board.lines.pop()
+        view.selected.clear()
+        view.editing=prevEditing
+        // Explicit export falls back to download when system clipboard rejects
+        view.exportBoard()
+        const exportDlg=view.exportDialog
+        const copySvgBtn=Array.from(exportDlg.querySelectorAll('button')).find(b=>b.textContent==='复制 SVG')
+        copySvgBtn.click()
+        await flush()
+        if(sysWrites!==1||downloads!==1||sysReads!==0)throw Error('export SVG fallback failed: '+JSON.stringify({sysReads,sysWrites,downloads}))
+        view.exportBoard()
+        const pngDlg=view.exportDialog
+        const copyPngBtn=Array.from(pngDlg.querySelectorAll('button')).find(b=>b.textContent==='复制 PNG')
+        copyPngBtn.click()
+        await new Promise(r=>setTimeout(r,80))
+        if(downloads!==2||sysReads!==0||view.exportDialog)throw Error('export PNG fallback failed: '+JSON.stringify({sysReads,sysWrites,downloads,open:!!view.exportDialog}))
+      }finally{
+        HTMLAnchorElement.prototype.click=origClick
+        if(origClip)Object.defineProperty(navigator,'clipboard',origClip)
+        else delete navigator.clipboard
+      }
+    })
+    console.log('PASS scoped native edit control, grab/dark CSS, clipboard isolation & fallback')
     const count=()=>page.evaluate(()=>file.data.split('<polyline').length-1)
     const click=name=>page.getByRole('button',{name,exact:true}).click()
     const cdp=await page.context().newCDPSession(page)
@@ -1331,6 +1496,12 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await drag(...mid,407,105)
     assert.ok(Math.abs((await info()).mid[1]-105)<4)
     await page.evaluate(()=>setInput(view.board.plugin,profileKey,'tablet'))
+    // Switching layouts resizes the canvas asynchronously. Wait for its world transform.
+    const settledCanvas=()=>page.waitForFunction(()=>{
+      const r=view.canvas.getBoundingClientRect()
+      return Math.abs(view.viewH-r.height*view.viewW/r.width)<=1
+    })
+    await settledCanvas()
     const tapPoint=async ([x,y])=>{
       const r=await page.locator('canvas:not(.ii-live):not(.ii-minimap)').last().boundingBox()
       const {vw,vh}=await page.evaluate(()=>({vw:view.viewW||1200,vh:view.viewH||640}))
@@ -1344,6 +1515,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     }
     assert.ok(Math.abs((await info()).mid[1]-158)<4)
     await page.evaluate(()=>setInput(view.board.plugin,profileKey,'desktop'))
+    await settledCanvas()
     const afterTouch=(await info()).mid
     await drag(...afterTouch,...afterTouch)
     await page.getByLabel('箭头方向').selectOption('start')
@@ -1672,19 +1844,31 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
           modify:async(f,data)=>{f.data=data}}
       }
       window.mail=mail
+      // A retired preference must use a LAN QR even without Node in the browser fixture.
+      reader.app.saveLocalStorage(pairingPreference,'vault')
+      const original={lanTarget,listenLan,lanRequest}
+      let box
+      lanTarget=()=> '192.168.1.2:50123'
+      listenLan=()=>box={request:'',reply:'',close(){box=null}}
+      lanRequest=async(link,body)=>{
+        if(!box)throw Error('waiting for listener')
+        if(body)box.request=body
+        return box.reply
+      }
+      window.restorePairing=()=>{lanTarget=original.lanTarget;listenLan=original.listenLan;lanRequest=original.lanRequest}
       deviceDialog(reader)
       const canvas=reader.qr.querySelector('canvas')
       const {width,height}=canvas
       const code=jsQR(canvas.getContext('2d').getImageData(0,0,width,height).data,width,height)
       const url=new URL(code.data)
-      if(url.hostname!=='sketchleaf-pair')throw Error('QR')
+      if(url.hostname!=='sketchleaf-lan'||!validLan(url.searchParams.get('lan')))throw Error('QR')
       window.invite=url.searchParams.get('key')
       deviceDialog(writer,Object.fromEntries(url.searchParams))
       writer.qr.querySelector('.mod-cta').click()
     })
-    await page.waitForFunction(()=>writer.link?.status.includes('请求已写入'))
+    await page.waitForFunction(()=>writer.link?.status.includes('等待局域网应答'))
     await page.evaluate(()=>{
-      if(!reader.link.status.includes('等待 iPad')||reader.link.deadline-reader.link.started<590000)throw Error('waiting status')
+      if(!reader.link.status.includes('等待 iPad')||reader.link.deadline-reader.link.started>180000)throw Error('waiting status')
       for(const p of [writer,reader])Array.from(p.qr.querySelectorAll('button')).find(b=>b.textContent==='收起并继续配对').click()
     })
     await page.waitForFunction(()=>!writer.qr&&!reader.qr)
@@ -1694,7 +1878,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       if(!retry.status.includes('正在重连')||retry.status.includes('扫码'))throw Error('reconnect wording')
       retry.close()
       if(writer.device.key!==reader.device.key||writer.device.key===invite||localDevice(reader).sender!==false)throw Error('key rotation')
-      if([...mail.values()].some(x=>x.data&&/sdp|candidate|ink-v3/.test(x.data)))throw Error('plaintext')
+      if(mail.size)throw Error('Unexpected signaling files')
       const blob=await writer.session.link.seal({probe:true})
       if(!(await reader.session.link.open(blob)).probe)throw Error('decrypt')
       if(await writer.session.link.open(blob).catch(()=>null))throw Error('wrong direction')
@@ -1935,9 +2119,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await page.evaluate(()=>disconnect(reader,true))
     await page.waitForFunction(()=>!writer.session&&!reader.session&&!localDevice(writer))
     await page.evaluate(()=>{
+      restorePairing()
       if(localDevice(reader)||localDevice(writer)||!reader.statusBarEl?.hidden)throw Error('two-way forget failed')
     })
-    console.log('PASS QR decode, encrypted vault signaling, device persistence, companion, deferred switch, automatic reconnect, two-way forget')
+    console.log('PASS QR decode, LAN fallback from retired preference, device persistence, companion, deferred switch, automatic reconnect, two-way forget')
+    if(process.env.SKETCHLEAF_TEST_LAN==='1')await require('./test-lan.cjs')(page)
     const liveTest=process.env.SKETCHLEAF_LIVE==='1'
     const home=require('node:os').homedir()+'/.config/sketchleaf/'
     const origin=liveTest?fs.readFileSync(home+'origin','utf8').trim():'https://demo.example.workers.dev'
@@ -1972,6 +2158,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       const base=window.require
       window.require=name=>({...base(name),requestUrl:window.signalRequest})
       reader.owner={origin,secret}
+      reader.app.saveLocalStorage(pairingPreference,'worker')
       window.beforeCloud=mail.size
       deviceDialog(reader)
     },{origin,secret})

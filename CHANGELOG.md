@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.44.3 — Simplified pairing
+
+**Before upgrading from file-based pairing**, submit your drafts and confirm both devices have saved their edits. After updating, forget the old pairing on both devices and scan a new QR. [Migration and recovery](https://github.com/lfu-frank/sketchleaf/blob/main/docs/guide.md#connection-settings)
+
+- Pair a Mac and iPad over the local network by default. No internet connection or signaling files are needed. Automatic reconnect uses the saved address.
+- Vault-file pairing has been retired. Note and SVG sync is unchanged. Existing LAN and Cloudflare Worker pairings are preserved.
+- Cloudflare Worker is optional and marked Beta. Its configuration appears only when selected. Both methods need direct WebRTC connectivity.
+- Choose English, 简体中文 or Follow Obsidian for settings, pairing and diagnostics on each device.
+
+For manual installation, copy `main.js`, `manifest.json` and `styles.css` into `.obsidian/plugins/sketchleaf/`. Keep your existing settings and drawings.
+
+## 0.44.2 — Settings language
+
+- Choose Follow Obsidian, 简体中文 or English for settings, pairing dialogs and diagnostics on this device. Board tools continue to follow Obsidian.
+
+## 0.44.1 — Connection settings
+
+- Show Worker credentials and import controls only for Cloudflare Worker (Beta). Select it before first setup. Existing pairings keep their method and saved credentials.
+
+## 0.44.0 — Local network pairing
+
+- New desktop QR invitations use a temporary private IPv4 listener by default. Both devices need 0.44.0 or later. Reconnect with the stored address and rotated pairing key.
+- Existing pairings keep their transport. Vault sync remains available and Cloudflare Worker is an opt-in Beta.
+- Keep syncing notes and SVGs separately. Only connection setup uses the temporary listener.
+
+## 0.43.2 — Community scan fixes & attested releases
+
+- Remove all Obsidian community CSS lint warnings in `styles.css`: replace `column-gap` with `gap`, eliminate `display: contents` layout wrappers, remove all `!important` overrides (using `--ii-cursor` and clean cascade ordering), and replace `:has()` selectors with JS-maintained scoped state classes (`.ii-has-board`, `.ii-only-edit-action`, `.ii-swatch`, `.ii-dark-dialog`).
+- Add `.github/workflows/release.yml` to build from locked dependencies, attest build provenance (`actions/attest-build-provenance`) for `main.js`, `styles.css`, and `manifest.json`, and publish only the 3 Obsidian release assets without extra archive files.
+- Update manual installation docs to install directly from the 3 release files (`main.js`, `manifest.json`, `styles.css`) and add automated tests covering scoped native edit controls, grab/dark CSS, and clipboard isolation/download fallback.
+
 ## 0.43.1 — Tablet toolbar
 
 - Center icons and color swatches on both side rails, including companion mode.

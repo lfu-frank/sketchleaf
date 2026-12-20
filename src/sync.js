@@ -32,12 +32,12 @@ function localPeerInfo(p){
   const name=Platform?.isIosApp?'iPad':Platform?.isAndroidApp?'Android':Platform?.isMacOS?'Mac':Platform?.isWin?'Windows':tablet?'Tablet':'Desktop'
   return {name,tablet,version:String(p?.manifest?.version||'0.30.0').replace(/[^\x20-\x7e]/g,'').slice(0,24),decimal:true,byeForget:true,styleV1:true}
 }
-const peerLabel=s=>{
+const peerLabel=(s,label=tr)=>{
   const raw=s?.peerInfo?.name||(s?.sender?'Mac':'iPad')
-  return raw==='Tablet'?tr('平板','Tablet'):raw==='Desktop'?tr('电脑','Desktop'):raw
+  return raw==='Tablet'?label('平板','Tablet'):raw==='Desktop'?label('电脑','Desktop'):raw
 }
-const peerDetail=s=>{
-  const name=peerLabel(s),ver=s?.peerInfo?.version
+const peerDetail=(s,label=tr)=>{
+  const name=peerLabel(s,label),ver=s?.peerInfo?.version
   return ver?name+' (v'+ver+')':name
 }
 const deviceKey='sketchleaf:device-v1'
@@ -99,9 +99,9 @@ function saveRelay(p,origin,secret){
   if(p.app.secretStorage.getSecret(relaySecretId)!==raw)throw Error('Relay storage unavailable')
   p.owner={origin,secret}
 }
-function useWorker(p){return !!p.owner&&p.app.loadLocalStorage?.('sketchleaf:vault-only')!=='yes'}
-// Each role writes only its own encrypted mailbox. No SDP or credentials in file names.
-const vaultWait=10*60*1000
+// Keep old pairing credentials and queue IDs intact until the user explicitly forgets the device.
+const retiredPair=device=>!!device&&!device.lan&&!device.cloud
+const retiredHelp=label=>label('旧配对方式已停用。请确认两端改动已保存，再在连接选项移除配对并重新扫码。','This pairing method was retired. Confirm edits are saved on both devices, then forget the pairing in Connection options and scan again.')
 class DeviceLink {
   constructor(plugin,device,until=0){
     this.plugin=plugin
@@ -111,20 +111,22 @@ class DeviceLink {
     this.role=this.sender?'writer':'viewer'
     this.other=this.sender?'viewer':'writer'
     this.cloud=device.cloud
-    this.endpoint=this.cloud
+    this.lan=device.lan
+    if(this.lan!==undefined&&(!validLan(this.lan)||this.cloud))throw Error('Invalid LAN address')
     if(this.cloud&&!workerOrigin(this.cloud))throw Error('Invalid relay')
     if(this.cloud&&!this.sender&&this.cloud!==plugin.owner?.origin)throw Error('Relay configuration missing')
     this.started=Date.now()
-    this.maxAge=this.endpoint?180000:vaultWait
-    this.deadline=until?until+this.maxAge-180000:this.started+(this.endpoint?300000:vaultWait)
-    this.progress(this.sender?tr('正在连接 Mac','Connecting to Mac'):
+    this.maxAge=180000
+    this.deadline=until||this.started+300000
+    this.progress(tr=>this.sender?tr('正在连接 Mac','Connecting to Mac'):
       !this.until?tr('正在重连 · 请在另一台设备打开同一仓库','Reconnecting · Open the same vault on the other device'):
-      this.endpoint?tr('等待 iPad 扫码确认 · 无需同步配对文件','Waiting for iPad confirmation · No file sync needed'):tr('等待 iPad 请求 · 请在 iPad 确认并同步','Waiting for request · Confirm and sync on iPad'))
+      tr('等待 iPad 扫码确认','Waiting for iPad confirmation'))
   }
-  progress(message){
+  progress(format){
     if(this.closed)return
-    this.status=message
-    if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=message
+    this.statusFor=format
+    this.status=format(tr)
+    if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=format(settingsLocale(this.plugin).tr)
     this.plugin.refreshSession?.()
     this.plugin.updateStatusBar?.()
   }
@@ -134,6 +136,16 @@ class DeviceLink {
     if(this.cloud){
       this.ticket=this.sender?this.device.ticket:await signTicket(this.plugin.owner,this.device.key,this.role)
       if(!isSecret(this.ticket))throw Error('Missing ticket')
+    }
+    if(this.lan){
+      const secret=hexBytes(await signTicket({secret:this.device.key},this.device.key,'lan-v1'))
+      if(this.closed)return
+      if(this.sender)this.auth=await crypto.subtle.importKey('raw',secret,{name:'HMAC',hash:'SHA-256'},false,['sign'])
+      else{
+        this.box=listenLan(this.lan,secret)
+        await this.box.ready
+        if(this.closed)return
+      }
     }
     this.room=await roomName(this.device.key)
   }
@@ -152,28 +164,22 @@ class DeviceLink {
   }
   async mailbox(role,body){
     if(this.closed)return
-    if(this.endpoint){
-      const headers=this.cloud?{Authorization:'Bearer '+this.ticket}:{}
-      const res=await require('obsidian').requestUrl({url:this.endpoint+'/v2/'+this.room+'/'+role,method:body?'PUT':'GET',headers,body,throw:false})
-      if([401,403,429].includes(res.status))throw Object.assign(Error('relay'),{name:res.status===429?'RateLimit':'Unauthorized'})
-      if(res.status===404&&!body)return
-      if(res.status!==200&&res.status!==204)throw Error('relay')
-      return res.text
+    if(this.lan){
+      if(this.sender)return lanRequest(this,body)
+      if(body)this.box.reply=body
+      return this.box.request
     }
-    const vault=this.plugin.app.vault
-    const dir=folder+'/Connections'
-    const path=dir+'/'+this.room.slice(0,32)+'-'+role+'.json'
-    const file=vault.getAbstractFileByPath(path)
-    if(!body)return file instanceof TFile?vault.read(file):undefined
-    for(const name of [folder,dir])if(!vault.getAbstractFileByPath(name)){
-      try{await vault.createFolder(name)}catch(e){if(!vault.getAbstractFileByPath(name))throw e}
-    }
-    if(this.closed)return
-    if(file instanceof TFile)await vault.modify(file,body)
-    else await vault.create(path,body)
+    if(!this.cloud)throw Error('Missing signaling address')
+    const headers={Authorization:'Bearer '+this.ticket}
+    const res=await require('obsidian').requestUrl({url:this.cloud+'/v2/'+this.room+'/'+role,method:body?'PUT':'GET',headers,body,throw:false})
+    if([401,403,429].includes(res.status))throw Object.assign(Error('relay'),{name:res.status===429?'RateLimit':'Unauthorized'})
+    if(res.status===404&&!body)return
+    if(res.status!==200&&res.status!==204)throw Error('relay')
+    return res.text
   }
   close(){
     this.closed=true
+    this.box?.close()
     window.clearTimeout(this.timer)
     if(this.plugin.link===this)this.plugin.link=null
     this.plugin.refreshSession?.()
@@ -205,26 +211,26 @@ class DeviceLink {
       const text=await this.mailbox(this.other)
       if(this.closed)return
       const msg=await this.open(text).catch(()=>null)
-      if(text&&!msg&&this.until)this.progress(tr('连接信息已过期或无法解密，请重新扫码','Expired or unreadable message. Scan again.'))
+      if(text&&!msg&&this.until)this.progress(tr=>tr('连接信息已过期或无法解密，请重新扫码','Expired or unreadable message. Scan again.'))
       if(this.closed||p.session?.live)return
       let s=p.session
       if(this.sender){
         if(!s){
           s=this.create()
           this.nonce=uid()
-          this.progress(tr('正在创建 WebRTC 请求','Creating WebRTC request'))
+          this.progress(tr=>tr('正在创建 WebRTC 请求','Creating WebRTC request'))
           const code=await s.local()
           if(s.closed)throw Error()
-          this.progress(tr('正在写入加密请求','Saving encrypted request'))
+          this.progress(tr=>tr('正在写入加密请求','Saving encrypted request'))
           await this.mailbox(this.role,await this.seal({code,nonce:this.nonce}))
-          this.progress(this.endpoint?tr('等待 Mac 应答 · 两端需 v0.19.1 或以上','Waiting for Mac · Both devices need v0.19.1 or later'):tr('请求已写入 · 请先同步 iPad，再同步 Mac，最后同步 iPad','Request saved · Sync iPad, then Mac, then iPad again'))
+          this.progress(tr=>this.lan?tr('等待局域网应答','Waiting for LAN reply'):tr('等待 Mac 应答','Waiting for Mac'))
         }else if(msg?.nonce===this.nonce&&msg.code&&!s.pc.remoteDescription){
-          this.progress(tr('已收到 Mac 应答 · 正在建立直连，请检查局域网权限','Reply received · Connecting. Check local network access'))
+          this.progress(tr=>tr('已收到 Mac 应答 · 正在建立直连，请检查局域网权限','Reply received · Connecting. Check local network access'))
           await s.remote(msg.code)
         }
       }else if(msg?.code&&typeof msg.nonce==='string'&&msg.nonce!==this.seen){
         if(this.until&&msg.at>this.until+10000)throw Error('expired')
-        this.progress(tr('已收到 iPad 请求 · 正在生成应答','Request received · Preparing reply'))
+        this.progress(tr=>tr('已收到 iPad 请求 · 正在生成应答','Request received · Preparing reply'))
         if(s?.live)return
         s?.stop()
         s=this.create()
@@ -232,34 +238,42 @@ class DeviceLink {
         const code=await s.local()
         if(!s.closed)await this.mailbox(this.role,await this.seal({code,nonce:msg.nonce}))
         this.seen=msg.nonce
-        this.progress(this.endpoint?tr('应答已发送，等待直连','Reply sent. Waiting for connection'):tr('应答已写入 · 请同步 Mac，再同步 iPad','Reply saved · Sync Mac, then iPad'))
+        this.progress(tr=>tr('应答已发送，等待直连','Reply sent. Waiting for connection'))
       }
       this.failed=false
     }catch(error){
       if(!this.closed){
         if(error?.name==='VersionMismatch'){
-          this.progress(error.message)
+          this.progress(tr=>tr('请将两端升级至 0.19.1 或更高版本','Update both devices to 0.19.1 or later.'))
           this.failed=true
           if(p.session?.link===this)p.session.stop()
           this.timer=window.setTimeout(()=>this.tick(),8000)
           return
         }
         if(error?.name==='Unauthorized'){
-          this.progress(tr('配对授权失效，请重新配对','Authorization expired. Pair again.'))
+          this.progress(tr=>tr('配对授权失效，请重新配对','Authorization expired. Pair again.'))
           this.failed=true
           this.plugin.session?.stop()
           this.timer=window.setTimeout(()=>this.tick(),15000)
           return
         }
+        if(this.lan){
+          this.progress(tr=>this.sender?tr('请检查本地网络权限和 Mac 地址，稍后重试','Check local network access and the Mac address. Retrying'):
+            tr('无法监听局域网地址，请检查 Wi-Fi、地址或重新配对','Cannot listen on this address. Check Wi-Fi or pair again'))
+        }
         const kind=String(error?.name||'Error').replace(/[^a-zA-Z]/g,'').slice(0,32)
-        this.progress((this.status||'').split(' · ')[0]+' · '+kind+tr('，8 秒后重试',' · Retrying in 8s'))
+        if(!this.lan){
+          const prefix=this.statusFor
+          const zh=prefix(cn=>cn).split(' · ')[0],en=prefix((cn,en)=>en).split(' · ')[0]
+          this.progress(tr=>tr(zh,en)+' · '+kind+tr('，8 秒后重试',' · Retrying in 8s'))
+        }
         this.failed=true
         if(p.session?.link===this&&!p.session.live)p.session.stop()
       }
     }
     if(!this.closed){
       p.refreshSession?.()
-      this.timer=window.setTimeout(()=>this.tick(),this.failed?8000:this.endpoint?1100:2500)
+      this.timer=window.setTimeout(()=>this.tick(),this.failed?(this.lan?3000:8000):this.lan?700:1100)
     }
   }
   create(){
@@ -280,10 +294,11 @@ class DeviceLink {
   }
 }
 function connectDevice(p,device,until=0){
-  if(!p.options.live||p.session||p.link||!device)return
+  if(!p.options.live||p.session||p.link||!device||retiredPair(device))return
   if(!window.crypto?.subtle||typeof RTCPeerConnection==='undefined')return new Notice(tr('当前环境无法使用设备连接','Device connections unavailable'))
   window.clearTimeout(p.reconnect)
   if(device.cloud&&!device.sender&&p.owner?.origin!==device.cloud)return new Notice(tr('未找到 Mac 信令配置，请检查服务设置','Missing desktop relay configuration'))
+  if(device.lan!==undefined&&(!validLan(device.lan)||device.cloud))return new Notice(tr('无效的局域网配对，请重新扫码','Invalid LAN pairing. Scan again.'))
   p.offline=false
   p.link=new DeviceLink(p,device,until)
   p.refreshSession?.()
@@ -318,13 +333,24 @@ function disconnect(p,forget=false){
   p.updateStatusBar?.()
 }
 function deviceDialog(p,incoming,doc=currentDoc()){
+  const {tr,t}=settingsLocale(p)
   if(!p.options.live)return new Notice(tr('请在 Sketchleaf 设置中开启双向实时编辑','Enable Live editing in Sketchleaf settings'))
   if(p.session?.paired)return new Notice(tr('设备已连接，画板自动同步','Connected. Boards sync automatically.'))
+  if(retiredPair(p.device))return new Notice(retiredHelp(tr))
+  if(incoming&&!incoming.cloud&&!incoming.lan)return new Notice(tr('旧版二维码已停用，请使用局域网直连重新扫码','This QR code is obsolete. Scan a new local network code.'))
   if(p.device)return new Notice(tr('本机已有配对，请在设备连接中重连。更换设备前请先保存改动。','Already paired. Reconnect in settings. Save edits before changing devices.'))
   if(p.session||p.link||p.qr)return new Notice(tr('正在配对，请先完成或取消本次配对','Pairing in progress. Finish or cancel it first.'))
   const key=incoming?.key||randomSecret(),until=incoming?Number(incoming.until):Date.now()+180000
   if(!isSecret(key)||!Number.isSafeInteger(until)||until<Date.now()||until>Date.now()+200000)return new Notice(tr('二维码无效或已过期','Invalid or expired QR code'))
-  const cloud=incoming?incoming.cloud:useWorker(p)?p.owner.origin:undefined
+  const method=incoming?null:pairingMethod(p)
+  if(method==='worker'&&!p.owner)return new Notice(tr('请先在连接选项中保存 Worker 地址和密钥','Save the Worker address and key in Connection options first.'))
+  const cloud=incoming?incoming.cloud:method==='worker'?p.owner.origin:undefined
+  let lan=incoming?.lan
+  if(method==='lan'){
+    try{lan=lanTarget(p)}catch{ /* No desktop networking. */ }
+    if(!lan)return new Notice(tr('未找到局域网 IPv4 地址。请检查无线或有线网络。','No private IPv4 address. Check Wi-Fi or Ethernet.'))
+  }
+  if(lan!==undefined&&(!validLan(lan)||cloud!==undefined||incoming?.ticket!==undefined))return new Notice(tr('无效的局域网地址','Invalid LAN address'))
   if((cloud!==undefined&&(!workerOrigin(cloud)||incoming&&!isSecret(incoming.ticket)))||(!cloud&&incoming?.ticket))return new Notice(tr('信令地址或授权无效','Invalid relay or ticket'))
   const d=p.qr=doc.body.createEl('dialog',{cls:'ii-dialog ii-pair'})
   const close=()=>{d.remove();if(p.qr===d)p.qr=null}
@@ -335,7 +361,7 @@ function deviceDialog(p,incoming,doc=currentDoc()){
     if(p.link?.until||p.session?.link?.until&&!p.session.paired)disconnect(p)
   }
   d.createEl('h3').textContent=incoming?tr('配对此 Mac？','Pair this Mac?'):tr('用 iPad 相机扫码','Scan with the iPad camera')
-  d.createEl('p').textContent=tr('两端打开同一仓库并连接同一 Wi-Fi。对方可读取和修改仓库中的所有画板，仅与自己的设备配对。','Pair only your own devices on the same Wi-Fi and vault. Both can read and edit all boards in the vault.')+' '+(cloud?tr('加密配对服务 ','Encrypted signaling via ')+cloud:tr('通过仓库同步加密连接信息。','Encrypted connection messages use vault sync.'))
+  d.createEl('p').textContent=tr('两端打开同一仓库并连接可互通的局域网。对方可读取和修改仓库中的所有画板，仅与自己的设备配对。','Pair only your own devices on the same local network and vault. Both can read and edit all boards in the vault.')+' '+(lan?tr('局域网直连 · 仅确认自己 Mac 上显示的地址 ','Local network · Verify the address on your Mac ')+lan:tr('Cloudflare Worker（Beta） ','Cloudflare Worker (Beta) ')+cloud)
   const status=p.qrStatus=d.createEl('p',{attr:{'aria-live':'polite'}})
   const hide=d.createEl('button')
   hide.textContent=tr('收起并继续配对','Keep pairing')
@@ -343,13 +369,14 @@ function deviceDialog(p,incoming,doc=currentDoc()){
   hide.onclick=()=>{d.background=true;d.close()}
   const begin=()=>{
     status.textContent=tr('正在准备连接','Preparing connection')
-    connectDevice(p,{key,sender:!!incoming,auto:true,cloud,ticket:incoming?.ticket},until)
+    connectDevice(p,{key,sender:!!incoming,auto:true,cloud,lan,ticket:incoming?.ticket},until)
     hide.hidden=!p.link
     if(!p.link)status.textContent=tr('设备缺少 WebRTC 或加密支持','WebRTC or encryption unavailable')
   }
   if(!incoming){
     let url='obsidian://sketchleaf-pair?key='+key+'&until='+until
-    d.createEl('small').textContent=cloud?tr('两端需 v0.19.1 或更高版本。请在 3 分钟内扫码确认。','Both devices need v0.19.1 or later. Scan within 3 minutes.'):tr('3 分钟内扫码确认。收起后可手动同步，进度见「设备连接」。','Scan and confirm within 3 minutes. Keep pairing to sync manually. Check Device connection for progress.')
+    if(lan)url='obsidian://sketchleaf-lan?key='+key+'&until='+until+'&lan='+encodeURIComponent(lan)
+    d.createEl('small').textContent=lan?tr('两端需 0.44.0+。3 分钟内扫码，允许本地网络访问，无需同步连接文件。','Both devices need 0.44.0+. Scan within 3 minutes and allow local network access. No file sync needed.'):tr('请在 3 分钟内扫码确认。','Scan and confirm within 3 minutes.')
     const canvas=d.createEl('canvas',{cls:'ii-qr'})
     if(cloud){
       canvas.hidden=true
@@ -364,7 +391,7 @@ function deviceDialog(p,incoming,doc=currentDoc()){
   }else{
     const yes=d.createEl('button',{cls:'mod-cta'})
     yes.textContent=tr('确认配对','Pair')
-    yes.onclick=()=>{yes.disabled=true;begin()}
+    yes.onclick=()=>{if(Date.now()>until){d.close();new Notice(tr('请重新扫码','Scan again'));return}yes.disabled=true;begin()}
   }
   const cancel=d.createEl('button')
   cancel.textContent=t('取消')
@@ -459,7 +486,7 @@ class Mirror {
     window.clearTimeout(this.timer)
     this.paired=true
     if(this.link?.until){
-      remember(this.plugin,{queueId:uid(),key:this.pendingKey,sender:this.sender,auto:true,cloud:this.link.cloud,ticket:this.nextTicket})
+      remember(this.plugin,{queueId:uid(),key:this.pendingKey,sender:this.sender,auto:true,cloud:this.link.cloud,lan:this.link.lan,ticket:this.nextTicket})
       this.pendingKey=null
       this.plugin.qr?.close()
     }

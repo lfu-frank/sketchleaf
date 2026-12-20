@@ -28,9 +28,9 @@ Open **Diagram templates** from the desktop toolbar or **More** on a tablet. Sta
 
 Use file sync alone if you switch devices between sessions. Wait for sync to finish before editing on the other device. For live editing, pair only devices you trust. Each can read and change every board in the vault.
 
-1. Use matching Sketchleaf versions. Open the same vault on both devices, finish syncing, join the same Wi-Fi and keep both apps open. Enable **Live editing** in Sketchleaf settings on both devices.
-2. On the Mac, open **Settings → Sketchleaf → Device connection → Show QR**. Scan with the iPad camera, check the service address and confirm within three minutes. Keep the QR code private.
-3. Follow the prompts to sync `Sketchleaf/Connections/*.json` if using vault signaling. Encrypted messages can remain in this folder. Your vault sync service also transfers the Markdown note and board reference.
+1. Use matching Sketchleaf versions. Open the same vault on both devices, finish syncing, join the same local network and keep both apps open. Enable **Live editing** in Sketchleaf settings on both devices.
+2. With 0.44.0+ on both devices, allow local network access. On the Mac, open **Settings → Sketchleaf → Device connection → Show QR**. Scan with the iPad camera, check the displayed address and confirm within three minutes. Keep the QR code private.
+3. Wait for **Connected**. Ethernet and Wi-Fi can share a network. Guest networks that isolate devices may block WebRTC. Continue syncing notes and SVGs separately.
 4. Open the same board on both devices. To let your Mac choose the board on your iPad, start companion mode on the iPad and select **Write on iPad** on the Mac.
 5. Select **Done** on each device to submit its draft. The scanning device writes the SVG. **Saved by peer** confirms that local write. Wait for vault sync before switching to offline editing.
 
@@ -38,15 +38,23 @@ Closing a paired board without submitting keeps the draft on that device. Reopen
 
 ### Connection settings
 
+New invitations default to **Local network**. The desktop listens on one private IPv4 address and a random high port during setup. Local HTTP carries authenticated requests and AES-GCM encrypted connection messages. The listener closes when WebRTC connects or setup ends. No JSON sync or internet is needed to pair. Allow incoming connections on trusted networks. With multiple interfaces, select the address on the tablet’s network.
+
+Automatic reconnection uses the saved IP and port. If the Mac changes addresses, restore the previous network if needed to finish pending saves. Once both sides have saved, forget the pairing and scan again. A DHCP reservation can keep the address stable.
+
+**Upgrading from file-based pairing** — Starting with 0.44.3, Sketchleaf stops exchanging connection messages through vault files. Existing local network and Worker pairings are unaffected. For a retired pairing, finish pending saves on the previous version before forgetting the device on both ends and scanning a new QR. If saves are pending after upgrading, keep the pairing and local storage intact and temporarily restore the previous version to finish them. Old encrypted files in `Sketchleaf/Connections/` are left untouched.
+
+Under **Connection options → New pairing method**, choose Local network or Cloudflare Worker (Beta). Both require a direct WebRTC connection.
+
 Pairing stores a device key, any relay ticket and your reconnect preference in local Obsidian storage. Unpaired installations make no automatic connections. Paired devices reconnect on startup and resume by default. **Disconnect** ends the session. Disable **Live editing** to pause it across restarts. **Forget** removes the pairing and keeps drawings and relay settings.
 
 WebRTC uses no external STUN or TURN servers. Restricted networks or messages above four million serialized characters can interrupt a session.
 
-### Optional private relay
+### Optional private relay (Beta)
 
-The desktop configuring a [private Cloudflare Worker](../relay/README.md) needs Obsidian 1.11.4 or later. Vault signaling works without a Worker. Relay messages expire after three minutes.
+The desktop configuring a [private Cloudflare Worker](../relay/README.md) needs Obsidian 1.11.4 or later. Local network pairing works without a Worker. Relay messages expire after three minutes.
 
-Disconnect before changing the relay. Under **Connection options**, enter its HTTPS origin and key, or use **Import files** to select `origin` and `signal.json` from `~/.config/sketchleaf/`. These files supply the address and ticket-signing key. Verify the address and choose **Save relay**. Obsidian stores the configuration in secret storage under `sketchleaf-signal`. To keep an existing pairing, use the same address and key, then select **Connect**.
+Disconnect before changing the relay. For a new pairing, choose **Connection options → New pairing method → Cloudflare Worker (Beta)** to reveal the relay fields. Enter its HTTPS origin and key, or use **Import files** to select `origin` and `signal.json` from `~/.config/sketchleaf/`. These files supply the address and ticket-signing key. Verify the address and choose **Save relay**. Obsidian stores the configuration in secret storage under `sketchleaf-signal`. To keep an existing pairing, use the same address and key, then select **Connect**.
 
 ## Recover a drawing
 
@@ -58,7 +66,7 @@ Run **Settings → Sketchleaf → Diagnostics and reset → Run checks** to test
 
 ## Manual installation
 
-Back up your vault. Download `sketchleaf-<version>.zip` from the [latest release](https://github.com/lfu-frank/sketchleaf/releases/latest) and extract the `sketchleaf` folder into `.obsidian/plugins/`. For upgrades, replace only `main.js`, `manifest.json` and `styles.css`. Reload the plugin list and enable Sketchleaf. Users of the private Inline Ink prototype should first read the [migration notes](migration.md).
+Back up your vault. Download `main.js`, `manifest.json`, and `styles.css` from the [latest release](https://github.com/lfu-frank/sketchleaf/releases/latest) and place all three files directly inside `.obsidian/plugins/sketchleaf/` (earlier releases up to 0.43.1 also include `sketchleaf-<version>.zip`). For upgrades, replace only those three files so settings and boards are preserved. Reload the plugin list and enable Sketchleaf. Users of the private Inline Ink prototype should first read the [migration notes](migration.md).
 
 ## Development
 

@@ -18,7 +18,6 @@
   -webkit-user-select:none;
   -webkit-touch-callout:none;
 }
-.ii-board [hidden]{display:none!important}
 .ii-board .ii-tools,.ii-board .ii-strip,.ii-board .ii-group {
   display:flex;align-items:center;gap:2px;
 }
@@ -56,7 +55,7 @@
   width:17px;height:17px;border-radius:50%;display:block;
   box-shadow:inset 0 0 0 1px #0001;
 }
-.ii-board .ii-palette button:has(span){background:transparent}
+.ii-board .ii-palette button.ii-swatch {background:transparent}
 .ii-board .ii-palette button[aria-pressed=true] span{
   outline:2px solid var(--ii-muted);outline-offset:3px;
 }
@@ -90,11 +89,6 @@
   .ii-board .ii-strip {gap:4px}
   .ii-board .ii-group {gap:0}
 }
-@media print {
-  .ii-board .ii-tools,.ii-board .ii-launcher,.ii-board .ii-status {display:none!important}
-  .ii-board .ii-viewport {aspect-ratio:auto!important;overflow:visible!important}
-  .ii-board .ii-viewport canvas {width:100%!important}
-}
 dialog.ii-dialog {
   background:var(--background-primary,white);
   color:var(--text-normal);
@@ -111,13 +105,14 @@ dialog.ii-pair {width:min(460px,92vw);padding:22px;line-height:1.55}
 .ii-pair h3 {margin:0}
 
 /* Sketchleaf has its own edit controls. Leave other Live Preview blocks alone. */
-.cm-preview-code-block:is(.cm-lang-inline-ink,.cm-lang-sketchleaf):has(.sketchleaf-board) .edit-block-button,
-.cm-preview-code-block:is(.cm-lang-inline-ink,.cm-lang-sketchleaf):has(.sketchleaf-board) > .embed-actions:has(> .edit-block-button:only-child) {
-  display: none !important;
+.markdown-source-view.mod-cm6 .cm-preview-code-block.ii-has-board .edit-block-button,
+.cm-preview-code-block.ii-has-board .edit-block-button,
+.cm-preview-code-block.ii-has-board > .embed-actions.ii-only-edit-action {
+  display:none;
 }
 .ii-board .ii-common {border-right:1px solid var(--ii-line);padding-right:5px}
 .ii-board .ii-viewport {overflow:hidden;position:relative}
-.ii-board .ii-viewport > canvas {width:100%;height:100%;-webkit-touch-callout:none}
+.ii-board .ii-viewport > canvas {width:100%;height:100%;cursor:var(--ii-cursor,default);-webkit-touch-callout:none}
 .ii-board .ii-viewport canvas.ii-live {position:absolute;inset:0;width:100%;height:100%;background:transparent;pointer-events:none;z-index:1}
 .ii-board .ii-hud {position:absolute;inset:0;pointer-events:none;z-index:6}
 .ii-board .ii-hud > * {pointer-events:auto}
@@ -146,8 +141,8 @@ dialog.ii-companion {
 .ii-host {flex:1;display:grid;place-items:center;min-height:0;overflow:auto;background:var(--background-secondary)}
 .ii-host .ii-board {width:min(100vw,calc((100dvh - 200px)*1.875));max-width:100%;margin:0}
 .ii-launcher .ii-edit + .ii-edit {margin-left:4px}
-.ii-board.ii-grab canvas {cursor:grab!important}
-.ii-board.ii-grab canvas:active {cursor:grabbing!important}
+.ii-board.ii-grab .ii-viewport > canvas {cursor:grab}
+.ii-board.ii-grab .ii-viewport > canvas:active {cursor:grabbing}
 .ii-board[data-input="desktop"] .ii-tools button {height:30px;min-width:30px;padding:0 6px}
 .ii-board[data-input="desktop"] .ii-tools {padding:4px 6px}
 .ii-board[data-input="tablet"] .ii-tools button,
@@ -191,7 +186,7 @@ dialog.ii-companion {
 .ii-settings-more {margin-block:8px}
 .ii-settings-more > summary {padding:10px 0;color:var(--text-muted);cursor:pointer;font-size:var(--font-ui-small)}
 .ii-settings-more > summary:hover,.ii-settings-more[open] > summary {color:var(--text-normal)}
-.ii-settings-more[hidden],.ii-settings-more [hidden],.ii-device-settings [hidden] {display:none!important}
+.ii-device-settings .setting-item[hidden],.ii-settings-more[hidden],.ii-settings-more [hidden],.ii-device-settings [hidden] {display:none}
 
 .ii-board .ii-widths {padding:2px;background:var(--ii-soft);border-radius:14px}
 .ii-board .ii-widths i {display:block;width:23px;border-radius:8px;background:currentColor;transform:rotate(-18deg)}
@@ -227,7 +222,7 @@ dialog.ii-companion {
 .ii-board[data-input="tablet"] .ii-tools:first-child .ii-strip {justify-content:center;gap:4px}
 .ii-board[data-input="tablet"] .ii-options .ii-strip {
   flex:1;flex-wrap:wrap;justify-content:center;overflow:visible;
-  padding:3px;row-gap:3px;column-gap:8px;
+  padding:3px;gap:3px 8px;
 }
 .ii-board[data-input="tablet"] .ii-options .ii-group {max-width:100%;flex-wrap:wrap;justify-content:center}
 .ii-board[data-input="tablet"] .ii-options :is(.ii-extra,.ii-shape-tools) {
@@ -245,7 +240,6 @@ dialog.ii-companion {
 @container (max-width:384px) {
   .ii-board[data-input="tablet"] .ii-tools:first-child {flex-wrap:wrap}
   .ii-board[data-input="tablet"] .ii-tools:first-child .ii-strip {order:1;flex-basis:100%}
-  .ii-board[data-input="tablet"] .ii-tools:first-child .ii-strip:has(.ii-widths[hidden]) {order:0;flex-basis:auto}
 }
 
 .ii-board .ii-actions select.ii-choice {width:88px;flex:none}
@@ -290,11 +284,12 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
 /* Split floating top-left (Undo/Redo) and top-right (Fit/Zen/Done) frosted capsules */
 .ii-tablet-dialog .ii-tools:first-child,
 .ii-companion .ii-host .ii-tools:first-child {
-  display:contents;
+  position:static;flex:0 0 0;height:0;min-height:0;padding:0;margin:0;border:0;
+  overflow:visible;background:transparent;pointer-events:none;
 }
 .ii-tablet-dialog .ii-tools:first-child > .ii-history,
 .ii-companion .ii-host .ii-tools:first-child > .ii-history {
-  position:absolute;top:max(12px,env(safe-area-inset-top));left:14px;z-index:5;
+  position:absolute;top:max(12px,env(safe-area-inset-top));left:14px;z-index:5;pointer-events:auto;
   border:1px solid color-mix(in srgb,var(--ii-line) 76%,transparent);
   background:color-mix(in srgb,var(--ii-base) 86%,transparent);
   backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
@@ -303,7 +298,7 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
 }
 .ii-tablet-dialog .ii-tools:first-child > .ii-end,
 .ii-companion .ii-host .ii-tools:first-child > .ii-end {
-  position:absolute;top:max(12px,env(safe-area-inset-top));right:14px;z-index:5;
+  position:absolute;top:max(12px,env(safe-area-inset-top));right:14px;z-index:5;pointer-events:auto;
   border:1px solid color-mix(in srgb,var(--ii-line) 76%,transparent);
   background:color-mix(in srgb,var(--ii-base) 86%,transparent);
   backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
@@ -320,12 +315,12 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
   box-shadow:0 4px 16px #0f172a14;
 }
 .ii-board .ii-pop-lbl {display:none}
-.ii-board .ii-pad-popover,.ii-board .ii-pop-body {display:contents}
 .ii-tablet-dialog .ii-options,
 .ii-companion .ii-host .ii-options,
 .ii-tablet-dialog .ii-options > .ii-strip,
 .ii-companion .ii-host .ii-options > .ii-strip {
-  display:contents;
+  position:static;flex:0 0 0;height:0;min-height:0;padding:0;margin:0;border:0;
+  overflow:visible;background:transparent;box-shadow:none;pointer-events:none;
 }
 .ii-tablet-dialog .ii-status,
 .ii-companion .ii-host .ii-status {
@@ -379,7 +374,7 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
 /* v0.42.0: Fixed 58px Pad Rail + Independent 264px GoodNotes-Style Frosted Popover Cards */
 .ii-tablet-dialog .ii-board .ii-quick,
 .ii-companion .ii-host .ii-board .ii-quick {
-  position:absolute;z-index:5;box-sizing:border-box;border-top:0;
+  position:absolute;z-index:5;box-sizing:border-box;border-top:0;pointer-events:auto;
   background:color-mix(in srgb,var(--ii-base) 90%,transparent);
   backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
   border:1px solid color-mix(in srgb,var(--ii-line) 78%,transparent);
@@ -435,7 +430,7 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
 }
 .ii-tablet-dialog .ii-board .ii-pad-popover,
 .ii-companion .ii-host .ii-board .ii-pad-popover {
-  display:flex;flex-direction:column;gap:10px;position:absolute;z-index:6;box-sizing:border-box;
+  display:flex;flex-direction:column;gap:10px;position:absolute;z-index:6;box-sizing:border-box;pointer-events:auto;
   width:268px;max-width:calc(100vw - 92px);max-height:calc(100dvh - 144px);overflow-y:auto;scrollbar-width:none;
   padding:12px;border-radius:20px;
   background:color-mix(in srgb,var(--ii-base) 94%,transparent);
@@ -497,8 +492,6 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:100%;
   border-bottom:0;padding-bottom:0;
 }
-.ii-tablet-dialog .ii-pop-body .ii-extra .ii-end,
-.ii-companion .ii-host .ii-pop-body .ii-extra .ii-end {display:contents}
 .ii-tablet-dialog .ii-pop-body .ii-extra button,
 .ii-companion .ii-host .ii-pop-body .ii-extra button {
   justify-content:flex-start;gap:8px;width:100%;min-width:0;height:44px;padding:0 11px;border-radius:12px;
@@ -556,7 +549,7 @@ dialog.ii-dialog.ii-tablet-dialog[open] {
   transition:transform .14s ease;
 }
 :is(.ii-tablet-dialog,.ii-companion) .ii-board[data-input="tablet"] .ii-quick button.ii-style-dot.ii-style-eraser span {
-  border:2px dashed var(--ii-accent);box-shadow:none;background:transparent!important;
+  border:2px dashed var(--ii-accent);box-shadow:none;background:transparent;
 }
 :is(.ii-tablet-dialog,.ii-companion) .ii-board[data-input="tablet"] .ii-quick button.ii-style-dot[aria-pressed=true] span {
   transform:scale(1.12);outline:2.5px solid var(--ii-accent);outline-offset:2px;
@@ -643,9 +636,12 @@ dialog.ii-dialog:not(.ii-tablet-dialog):not(.ii-desktop-dialog):not(.ii-pair):no
 dialog.ii-dialog:not(.ii-tablet-dialog):not(.ii-desktop-dialog):not(.ii-pair):not(.ii-text):not(.ii-library) .ii-viewport {
   flex:1;min-height:0;aspect-ratio:auto;
 }
-.ii-board[data-input="desktop"].ii-editing > .ii-tools:not(.ii-paths) {display:contents}
+.ii-board[data-input="desktop"].ii-editing > .ii-tools:not(.ii-paths) {
+  position:static;flex:0 0 0;height:0;min-height:0;padding:0;margin:0;border:0;
+  overflow:visible;background:transparent;pointer-events:none;
+}
 .ii-board[data-input="desktop"].ii-editing > .ii-tools:first-child > .ii-strip {
-  position:absolute;left:8px;top:50%;transform:translateY(-50%);
+  position:absolute;left:8px;top:50%;transform:translateY(-50%);pointer-events:auto;
   flex-direction:column;flex:none;width:38px;box-sizing:border-box;max-height:calc(100% - 16px);
   overflow-y:auto;overflow-x:hidden;scrollbar-width:none;gap:3px;padding:4px 3px;z-index:5;
   background:color-mix(in srgb,var(--ii-base) 92%,transparent);
@@ -662,29 +658,32 @@ dialog.ii-dialog:not(.ii-tablet-dialog):not(.ii-desktop-dialog):not(.ii-pair):no
   border-top:1px solid var(--ii-line);padding-top:4px;margin-top:1px;
 }
 .ii-board[data-input="desktop"].ii-editing > .ii-tools:first-child > .ii-end {
-  position:absolute;top:10px;right:10px;z-index:5;gap:3px;padding:4px 5px;
+  position:absolute;top:10px;right:10px;z-index:5;gap:3px;padding:4px 5px;pointer-events:auto;
   background:color-mix(in srgb,var(--ii-base) 92%,transparent);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid color-mix(in srgb,var(--ii-line) 85%,transparent);
   border-radius:13px;box-shadow:0 4px 16px #0f172a14;
 }
-.ii-board[data-input="desktop"].ii-editing > .ii-options > .ii-strip {display:contents}
+.ii-board[data-input="desktop"].ii-editing > .ii-options > .ii-strip {
+  position:static;flex:0 0 0;height:0;min-height:0;padding:0;margin:0;border:0;
+  overflow:visible;background:transparent;pointer-events:none;
+}
 .ii-board[data-input="desktop"].ii-editing > .ii-options .ii-history {
-  position:absolute;bottom:10px;left:60px;z-index:5;padding:3px 4px;gap:2px;
+  position:absolute;bottom:10px;left:60px;z-index:5;padding:3px 4px;gap:2px;pointer-events:auto;
   background:color-mix(in srgb,var(--ii-base) 92%,transparent);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid color-mix(in srgb,var(--ii-line) 85%,transparent);
   border-radius:12px;box-shadow:0 4px 16px #0f172a14;
 }
 .ii-board[data-input="desktop"].ii-editing > .ii-options .ii-end {
-  position:absolute;bottom:10px;right:10px;z-index:5;padding:3px 5px;gap:2px;
+  position:absolute;bottom:10px;right:10px;z-index:5;padding:3px 5px;gap:2px;pointer-events:auto;
   background:color-mix(in srgb,var(--ii-base) 92%,transparent);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid color-mix(in srgb,var(--ii-line) 85%,transparent);
   border-radius:12px;box-shadow:0 4px 16px #0f172a14;
 }
 .ii-board[data-input="desktop"].ii-editing > .ii-options :is(.ii-palette,.ii-radii,.ii-actions) {
-  position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:5;
+  position:absolute;top:10px;left:50%;transform:translateX(-50%);z-index:5;pointer-events:auto;
   padding:4px 6px;border-right:0;
   background:color-mix(in srgb,var(--ii-base) 92%,transparent);
   backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
@@ -738,12 +737,12 @@ dialog.ii-inline-text[open] {
 }
 .ii-board.ii-dark-canvas canvas:not(.ii-live) {background:#1e232c}
 .ii-board.ii-dark-canvas .ii-inline-text textarea {background:color-mix(in srgb,#1e232c 92%,transparent)}
-.ii-desktop-dialog:has(.ii-dark-canvas) {background:#1e232c}
+.ii-desktop-dialog.ii-dark-dialog {background:#1e232c}
 .ii-board[data-input="desktop"].ii-dark-canvas .ii-tools button:hover:not(:disabled) {background:#333f52}
 
 /* Live device connection status indicators */
 .ii-statusbar {display:inline-flex;align-items:center;gap:6px;padding:0 6px;font-size:12px}
-.ii-statusbar[hidden] {display:none!important}
+.ii-statusbar[hidden] {display:none}
 .ii-status-dot,.ii-board .ii-info.ii-connected::before,.ii-device-settings [data-conn] .setting-item-description::before {
   content:"";display:inline-block;width:8px;height:8px;border-radius:50%;flex:none;vertical-align:middle;
 }
@@ -758,6 +757,36 @@ dialog.ii-inline-text[open] {
 .ii-inline-text textarea {height:auto}
 
 .setting-item.ii-settings-host {display:block;padding:0;border:0}
+
+/* Cascade-clean hidden states */
+.ii-board [hidden],
+.ii-board .ii-tools[hidden],
+.ii-board .ii-group[hidden],
+.ii-board button[hidden],
+.ii-board select[hidden],
+.ii-board .ii-selbar[hidden],
+.ii-board .ii-hud [hidden],
+.ii-board .ii-pad-popover[hidden],
+.ii-board .ii-pop-head[hidden],
+:is(.ii-tablet-dialog,.ii-companion) .ii-board .ii-pad-popover[hidden],
+:is(.ii-tablet-dialog,.ii-companion) .ii-pop-body > [hidden],
+:is(.ii-tablet-dialog,.ii-companion) .ii-pop-body .ii-group[hidden],
+:is(.ii-tablet-dialog,.ii-companion) .ii-pop-body button[hidden],
+:is(.ii-tablet-dialog,.ii-companion) .ii-tools[hidden],
+:is(.ii-tablet-dialog,.ii-companion) .ii-board .ii-quick button[hidden],
+.ii-board[data-input="desktop"].ii-editing > .ii-tools[hidden],
+.ii-board[data-input="desktop"].ii-editing > .ii-options [hidden] {
+  display:none;
+}
+
+@media print {
+  .ii-board .ii-tools,
+  .ii-board .ii-launcher,
+  .ii-board .ii-status,
+  .ii-board .ii-hud {display:none}
+  .ii-board .ii-viewport {aspect-ratio:auto;overflow:visible}
+  .ii-board .ii-viewport > canvas {width:100%;height:auto}
+}
 .ii-settings-host > .setting-item-info,.ii-settings-host > .setting-item-control {display:none}
 .ii-relay-fields,.ii-relay-fields .setting-item-control {flex-wrap:wrap}
 .ii-relay-fields input {max-width:100%}

@@ -83,9 +83,11 @@ function offset(lines,dx,dy,height=640){
   const {left,top,right,bottom}=bounds(lines)
   return [clamp(dx,-LIMIT-left,LIMIT-right),clamp(dy,-LIMIT-top,LIMIT-bottom)]
 }
-const pens=[t('墨黑'),t('蓝色'),t('红色'),t('绿色')]
+const penNames=['墨黑','蓝色','红色','绿色']
+const pens=penNames.map(t)
 const markers=['#ffd426','#51cefc','#ff7aaf','#58de93']
-const papers=[t('点阵'),t('方格'),t('横线'),t('白纸')]
+const paperNames=['点阵','方格','横线','白纸']
+const papers=paperNames.map(t)
 function recognizeArrow(points,height){
   if(points.length<5)return null
   const start=points[0]

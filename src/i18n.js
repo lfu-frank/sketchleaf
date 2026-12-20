@@ -1,6 +1,14 @@
 const {Plugin, PluginSettingTab, Setting, getLanguage, MarkdownRenderChild, Notice, TFile, setIcon} = require('obsidian')
 const currentDoc=()=>window.activeDocument||window.document
-const chinese=(getLanguage?.()||currentDoc().documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
+const hostChinese=()=>(getLanguage?.()||currentDoc().documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
+const chinese=hostChinese()
+const settingsLanguageKey='sketchleaf:settings-language'
+function settingsLocale(plugin){
+  const saved=localInput(plugin,settingsLanguageKey)
+  const value=saved==='zh'||saved==='en'?saved:'auto'
+  const zh=value==='auto'?hostChinese():value==='zh'
+  return {value,chinese:zh,tr:(cn,en)=>zh?cn:en,t:key=>zh?key:english[key]??key}
+}
 const english={
   '文本框':'Text box','输入文字':'Type here','字号':'Font size','文字颜色':'Text color','保存文字':'Save text','删除文字':'Delete text',
   '画板已变化，请重新打开文本框':'Board changed. Reopen the text box.',

@@ -1,0 +1,59 @@
+name: Release Sketchleaf
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Verify tag matches manifest version
+        run: node -e "const assert=require('node:assert/strict');assert.equal(require('./manifest.json').version,process.env.GITHUB_REF_NAME)"
+
+      - name: Build and verify bundle
+        run: |
+          npm run build
+          git diff --exit-code main.js
+          node relay/test.mjs
+          node package.cjs
+
+      - name: Attest build provenance for release files
+        uses: actions/attest-build-provenance@v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: |
+            dist/sketchleaf/main.js
+            dist/sketchleaf/styles.css
+            dist/sketchleaf/manifest.json
+
+      - name: Create or update GitHub Release (Obsidian 3-file assets only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/sketchleaf/main.js dist/sketchleaf/styles.css dist/sketchleaf/manifest.json --clobber
+          else
+            awk -v tag="$TAG" '/^## / {if (found) exit; found=($2 == tag); next} found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            test -s "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" dist/sketchleaf/main.js dist/sketchleaf/styles.css dist/sketchleaf/manifest.json --title "Sketchleaf $TAG" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
+          fi

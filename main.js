@@ -1,6 +1,14 @@
 const {Plugin, PluginSettingTab, Setting, getLanguage, MarkdownRenderChild, Notice, TFile, setIcon} = require('obsidian')
 const currentDoc=()=>window.activeDocument||window.document
-const chinese=(getLanguage?.()||currentDoc().documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
+const hostChinese=()=>(getLanguage?.()||currentDoc().documentElement.lang||navigator.language).toLowerCase().startsWith('zh')
+const chinese=hostChinese()
+const settingsLanguageKey='sketchleaf:settings-language'
+function settingsLocale(plugin){
+  const saved=localInput(plugin,settingsLanguageKey)
+  const value=saved==='zh'||saved==='en'?saved:'auto'
+  const zh=value==='auto'?hostChinese():value==='zh'
+  return {value,chinese:zh,tr:(cn,en)=>zh?cn:en,t:key=>zh?key:english[key]??key}
+}
 const english={
   '文本框':'Text box','输入文字':'Type here','字号':'Font size','文字颜色':'Text color','保存文字':'Save text','删除文字':'Delete text',
   '画板已变化，请重新打开文本框':'Board changed. Reopen the text box.',
@@ -605,9 +613,11 @@ function offset(lines,dx,dy,height=640){
   const {left,top,right,bottom}=bounds(lines)
   return [clamp(dx,-LIMIT-left,LIMIT-right),clamp(dy,-LIMIT-top,LIMIT-bottom)]
 }
-const pens=[t('墨黑'),t('蓝色'),t('红色'),t('绿色')]
+const penNames=['墨黑','蓝色','红色','绿色']
+const pens=penNames.map(t)
 const markers=['#ffd426','#51cefc','#ff7aaf','#58de93']
-const papers=[t('点阵'),t('方格'),t('横线'),t('白纸')]
+const paperNames=['点阵','方格','横线','白纸']
+const papers=paperNames.map(t)
 function recognizeArrow(points,height){
   if(points.length<5)return null
   const start=points[0]
@@ -1382,6 +1392,31 @@ class Panel extends MarkdownRenderChild {
     this.win=root.ownerDocument.defaultView
     this.root=root
     root.contentEditable='false'
+    const hostBlock=this.hostBlock=this.containerEl.closest?.('.cm-preview-code-block.cm-lang-sketchleaf, .cm-preview-code-block.cm-lang-inline-ink')||null
+    if(hostBlock){
+      const observedActions=new WeakSet()
+      const syncHost=()=>{
+        const active=hostBlock.classList.contains('cm-lang-sketchleaf')||hostBlock.classList.contains('cm-lang-inline-ink')
+        const hasBoard=active&&!!hostBlock.querySelector('.sketchleaf-board')
+        if(hostBlock.classList.contains('ii-has-board')!==hasBoard)hostBlock.classList.toggle('ii-has-board',hasBoard)
+        for(const el of hostBlock.children){
+          if(!el.classList.contains('embed-actions'))continue
+          if(this.hostObserver&&!observedActions.has(el)){
+            observedActions.add(el)
+            this.hostObserver.observe(el,{childList:true})
+          }
+          const onlyEdit=hasBoard&&el.children.length===1&&!!el.firstElementChild?.classList.contains('edit-block-button')
+          if(el.classList.contains('ii-only-edit-action')!==onlyEdit)el.classList.toggle('ii-only-edit-action',onlyEdit)
+        }
+      }
+      this.syncHostBlock=syncHost
+      if(typeof MutationObserver!=='undefined'){
+        this.hostObserver=new MutationObserver(syncHost)
+        this.hostObserver.observe(hostBlock,{childList:true,attributes:true,attributeFilter:['class']})
+        if(this.containerEl!==hostBlock)this.hostObserver.observe(this.containerEl,{childList:true})
+      }
+      syncHost()
+    }
     const prefsDefault=b.plugin.options
     const tablet=b.plugin.inputTablet??tabletMode(b.plugin)
     this.prefs=this.parent?.prefs||{mode:'select',ink:prefsDefault.ink,marker:0,width:prefsDefault.width}
@@ -1569,6 +1604,7 @@ class Panel extends MarkdownRenderChild {
         else if(this.tablet&&isShape)p.shapeInk=i
         else {p.ink=i;if(p.mode==='cut'||p.mode==='erase'||p.mode==='pan')p.mode=this.shapePage?p.lastShape||'line':p.lastInk||'pen'}
       })
+      btn.classList.add('ii-swatch')
       btn.createEl('span')
       return btn
     })
@@ -1962,7 +1998,7 @@ class Panel extends MarkdownRenderChild {
           this.paintLive()
         }
         const cursors={nw:'nwse-resize',se:'nwse-resize',ne:'nesw-resize',sw:'nesw-resize',n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize'}
-        canvas.style.cursor=rh?cursors[rh.handle]:port?'crosshair':this.handleAt(at)?'grab':'default'
+        canvas.style.setProperty('--ii-cursor',rh?cursors[rh.handle]:port?'crosshair':this.handleAt(at)?'grab':'default')
       }
       const penContact=e.pointerType==='pen'&&((e.buttons&1)||e.pressure>0||!!(e.buttons&32))
       if(!this.active&&this.editing&&e.pointerType==='pen'&&!penContact){
@@ -2344,6 +2380,7 @@ class Panel extends MarkdownRenderChild {
     if(h>0)ph.style.height=h+'px'
     if(this.root.parentElement)this.root.before(ph)
     const dialog=this.fullscreenDialog=doc.body.createEl('dialog',{cls:'ii-dialog ii-desktop-dialog'})
+    dialog.classList.toggle('ii-dark-dialog',!!this.dark)
     dialog.setAttribute('aria-label',t('编辑画板'))
     dialog.appendChild(this.root)
     dialog.oncancel=e=>{
@@ -3818,17 +3855,21 @@ class Panel extends MarkdownRenderChild {
     const tools=(...names)=>names.map(name=>this.tools.get(name))
     this.shapeGroup.replaceChildren(...tools('rect','oval','line','curve','arrow','connect','auto'))
     this.moreOpen=false
-    this.viewGroup.replaceChildren(this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.fitBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
     this.common.replaceChildren(...tools('erase','cut','text'))
     if(tablet){
       this.inkGroup.replaceChildren(...tools('pen','marker'))
-      this.extra.replaceChildren(...tools('pan'),this.viewGroup)
+      this.extra.replaceChildren(...tools('pan'),this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
       this.quick.replaceChildren(this.inkGroup,...tools('erase','select','lasso'),this.shapeTab,...tools('text'),this.styleBtn,this.moreBtn)
       this.finishGroup.replaceChildren(this.fitBtn,this.palmBtn,this.dockPosBtn,this.zenBtn,...(this.expandBtn?[this.expandBtn]:[]),this.done)
       this.bar.replaceChildren(this.historyGroup,this.finishGroup)
-      this.popBody.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths)
-      this.optionStrip.replaceChildren(this.padPopover,this.quick)
+      if(this.parent||this.companion){
+        this.popBody.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths)
+        this.optionStrip.replaceChildren(this.padPopover,this.quick)
+      }else{
+        this.optionStrip.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths,this.quick)
+      }
     }else{
+      this.viewGroup.replaceChildren(this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.fitBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
       this.tabs.appendChild(this.shapeTab)
       this.navigation.replaceChildren(...tools('select','lasso','pan'))
       this.inkGroup.replaceChildren(...tools('pen','marker'))
@@ -3869,6 +3910,7 @@ class Panel extends MarkdownRenderChild {
     if(!(fromBoard&&this.active?.pen&&this.active.startedAsInk))this.paint()
     this.dark=isDarkCanvas(this)
     this.root.classList.toggle('ii-dark-canvas',this.dark)
+    this.fullscreenDialog?.classList.toggle('ii-dark-dialog',this.dark)
     this.root.classList.toggle('ii-editing',this.editing)
     const fullPad=tablet&&(!!this.parent||!!this.companion)
     const dock=fullPad?padDockPos(b.plugin):'bottom'
@@ -4026,9 +4068,10 @@ class Panel extends MarkdownRenderChild {
     const ta=this.editing?'none':'auto'
     if(this.canvas.style.touchAction!==ta)this.canvas.style.touchAction=ta
     const cur=!this.editing?'default':p.mode==='pan'?'grab':p.mode==='text'?'text':p.mode==='select'?'default':'crosshair'
-    if(this.canvas.style.cursor!==cur)this.canvas.style.cursor=cur
+    if(this.lastCursor!==cur){this.lastCursor=cur;this.canvas.style.setProperty('--ii-cursor',cur)}
   }
   onunload() {
+    this.hostObserver?.disconnect()
     this.removeKeys()
     this.removeZoom?.()
     this.resizer?.disconnect()
@@ -4049,7 +4092,102 @@ class Panel extends MarkdownRenderChild {
     if(!this.board.diagnostic&&!this.board.views.size)this.board.plugin.session?.visibility(this.board,false)
     this.board.release()
     this.root.remove()
+    if(this.hostBlock){
+      this.hostBlock.classList.remove('ii-has-board')
+      for(const el of this.hostBlock.children)el.classList.remove('ii-only-edit-action')
+    }
   }
+}
+// Only the desktop opens a temporary listener. The tablet uses Obsidian's native HTTP client.
+const pairingPreference='sketchleaf:pairing-method'
+function pairingMethod(p){
+  const choice=p.app.loadLocalStorage?.(pairingPreference)
+  return choice==='worker'&&(p.owner||p.app.secretStorage)?choice:'lan'
+}
+function privateIPv4(ip){
+  if(typeof ip!=='string'||!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip))return false
+  const parts=ip.split('.').map(Number)
+  const [a,b]=parts
+  return parts.join('.')===ip&&parts.every(n=>n<=255)&&
+    (a===10||a===172&&b>=16&&b<=31||a===192&&b===168)
+}
+function validLan(value){
+  if(typeof value!=='string')return false
+  const [ip,port,...extra]=value.split(':')
+  return !extra.length&&privateIPv4(ip)&&/^\d{5}$/.test(port)&&Number(port)>=49152&&Number(port)<=65535
+}
+function lanAddresses(){
+  if(!require('obsidian').Platform?.isDesktopApp)return []
+  const interfaces=require('os').networkInterfaces()
+  return Object.entries(interfaces).filter(([name])=>!/^(utun|tun|tap|veth|docker|vmnet|bridge|awdl|llw|tailscale)/i.test(name))
+    .flatMap(([,list])=>list||[]).filter(v=>!v.internal&&privateIPv4(v.address)).map(v=>v.address)
+}
+function lanTarget(p){
+  const addresses=lanAddresses()
+  const preferred=p.app.loadLocalStorage?.('sketchleaf:lan-ip')
+  const ip=addresses.includes(preferred)?preferred:addresses[0]
+  if(!ip)return
+  return ip+':'+(49152+crypto.getRandomValues(new Uint16Array(1))[0]%16384)
+}
+// Request authentication is independent of the AES-GCM key. Never put the key in HTTP headers or paths.
+async function lanRequest(link,body){
+  const envelope=JSON.stringify([Date.now(),uid(),body||''])
+  const mac=hexText(await crypto.subtle.sign('HMAC',link.auth,utf8.encode(envelope)))
+  let timer
+  try{
+    const res=await Promise.race([
+      require('obsidian').requestUrl({url:'http://'+link.lan+'/sketchleaf/v1',method:'POST',
+        contentType:'text/plain',body:mac+envelope,throw:false}),
+      new Promise((_,reject)=>{timer=window.setTimeout(()=>reject(Error('LAN timeout')),5000)})
+    ])
+    if(res.status!==200||res.text.length>100000)throw Error('LAN unavailable')
+    return res.text
+  }finally{window.clearTimeout(timer)}
+}
+function listenLan(target,auth){
+  if(!require('obsidian').Platform?.isDesktopApp||!validLan(target))throw Error('Invalid LAN target')
+  const [ip,port]=target.split(':')
+  const http=require('http'),nodeCrypto=require('crypto')
+  const recent=new Set()
+  let count=0,minute=0
+  const box={request:'',reply:''}
+  const server=http.createServer({maxHeaderSize:4096,requestTimeout:5000,headersTimeout:5000},(req,res)=>{
+    res.setHeader('Connection','close')
+    res.setHeader('Cache-Control','no-store')
+    res.setHeader('Content-Type','text/plain')
+    const reject=()=>{res.writeHead(403);res.end()}
+    const now=Math.floor(Date.now()/60000)
+    if(now!==minute){minute=now;count=0}
+    if(!privateIPv4(req.socket.remoteAddress)||req.method!=='POST'||req.url!=='/sketchleaf/v1'||
+      req.headers.host!==target||req.headers.origin||++count>360)return reject()
+    let data=''
+    req.setEncoding('utf8')
+    req.on('error',()=>res.destroy())
+    req.on('data',chunk=>{data+=chunk;if(data.length>101000)req.destroy()})
+    req.on('end',()=>{
+      try{
+        const tag=data.slice(0,64),payload=data.slice(64)
+        if(!/^[0-9a-f]{64}$/.test(tag)||recent.has(tag))return reject()
+        const expected=nodeCrypto.createHmac('sha256',auth).update(payload).digest()
+        if(!nodeCrypto.timingSafeEqual(expected,hexBytes(tag)))return reject()
+        const [at,nonce,body]=JSON.parse(payload)
+        if(!Number.isSafeInteger(at)||Math.abs(Date.now()-at)>180000||!validId(nonce)||
+          typeof body!=='string'||body.length>100000)return reject()
+        recent.add(tag)
+        if(recent.size>2048)recent.delete(recent.values().next().value)
+        if(body)box.request=body
+        res.end(box.reply)
+      }catch{reject()}
+    })
+  })
+  server.maxConnections=12
+  server.setTimeout(5000,socket=>socket.destroy())
+  box.close=()=>{box.closed=true;server.close();server.closeAllConnections?.();box.request=box.reply=''}
+  box.ready=new Promise((resolve,reject)=>{
+    server.on('error',reject)
+    server.listen(Number(port),ip,()=>{if(box.closed)server.close();resolve()})
+  })
+  return box
 }
 // One device session per plugin. One independent stream per board opened by the non-saving peer.
 // Never render peer-supplied markup or interpret filenames from peers.
@@ -4085,12 +4223,12 @@ function localPeerInfo(p){
   const name=Platform?.isIosApp?'iPad':Platform?.isAndroidApp?'Android':Platform?.isMacOS?'Mac':Platform?.isWin?'Windows':tablet?'Tablet':'Desktop'
   return {name,tablet,version:String(p?.manifest?.version||'0.30.0').replace(/[^\x20-\x7e]/g,'').slice(0,24),decimal:true,byeForget:true,styleV1:true}
 }
-const peerLabel=s=>{
+const peerLabel=(s,label=tr)=>{
   const raw=s?.peerInfo?.name||(s?.sender?'Mac':'iPad')
-  return raw==='Tablet'?tr('平板','Tablet'):raw==='Desktop'?tr('电脑','Desktop'):raw
+  return raw==='Tablet'?label('平板','Tablet'):raw==='Desktop'?label('电脑','Desktop'):raw
 }
-const peerDetail=s=>{
-  const name=peerLabel(s),ver=s?.peerInfo?.version
+const peerDetail=(s,label=tr)=>{
+  const name=peerLabel(s,label),ver=s?.peerInfo?.version
   return ver?name+' (v'+ver+')':name
 }
 const deviceKey='sketchleaf:device-v1'
@@ -4152,9 +4290,9 @@ function saveRelay(p,origin,secret){
   if(p.app.secretStorage.getSecret(relaySecretId)!==raw)throw Error('Relay storage unavailable')
   p.owner={origin,secret}
 }
-function useWorker(p){return !!p.owner&&p.app.loadLocalStorage?.('sketchleaf:vault-only')!=='yes'}
-// Each role writes only its own encrypted mailbox. No SDP or credentials in file names.
-const vaultWait=10*60*1000
+// Keep old pairing credentials and queue IDs intact until the user explicitly forgets the device.
+const retiredPair=device=>!!device&&!device.lan&&!device.cloud
+const retiredHelp=label=>label('旧配对方式已停用。请确认两端改动已保存，再在连接选项移除配对并重新扫码。','This pairing method was retired. Confirm edits are saved on both devices, then forget the pairing in Connection options and scan again.')
 class DeviceLink {
   constructor(plugin,device,until=0){
     this.plugin=plugin
@@ -4164,20 +4302,22 @@ class DeviceLink {
     this.role=this.sender?'writer':'viewer'
     this.other=this.sender?'viewer':'writer'
     this.cloud=device.cloud
-    this.endpoint=this.cloud
+    this.lan=device.lan
+    if(this.lan!==undefined&&(!validLan(this.lan)||this.cloud))throw Error('Invalid LAN address')
     if(this.cloud&&!workerOrigin(this.cloud))throw Error('Invalid relay')
     if(this.cloud&&!this.sender&&this.cloud!==plugin.owner?.origin)throw Error('Relay configuration missing')
     this.started=Date.now()
-    this.maxAge=this.endpoint?180000:vaultWait
-    this.deadline=until?until+this.maxAge-180000:this.started+(this.endpoint?300000:vaultWait)
-    this.progress(this.sender?tr('正在连接 Mac','Connecting to Mac'):
+    this.maxAge=180000
+    this.deadline=until||this.started+300000
+    this.progress(tr=>this.sender?tr('正在连接 Mac','Connecting to Mac'):
       !this.until?tr('正在重连 · 请在另一台设备打开同一仓库','Reconnecting · Open the same vault on the other device'):
-      this.endpoint?tr('等待 iPad 扫码确认 · 无需同步配对文件','Waiting for iPad confirmation · No file sync needed'):tr('等待 iPad 请求 · 请在 iPad 确认并同步','Waiting for request · Confirm and sync on iPad'))
+      tr('等待 iPad 扫码确认','Waiting for iPad confirmation'))
   }
-  progress(message){
+  progress(format){
     if(this.closed)return
-    this.status=message
-    if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=message
+    this.statusFor=format
+    this.status=format(tr)
+    if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=format(settingsLocale(this.plugin).tr)
     this.plugin.refreshSession?.()
     this.plugin.updateStatusBar?.()
   }
@@ -4187,6 +4327,16 @@ class DeviceLink {
     if(this.cloud){
       this.ticket=this.sender?this.device.ticket:await signTicket(this.plugin.owner,this.device.key,this.role)
       if(!isSecret(this.ticket))throw Error('Missing ticket')
+    }
+    if(this.lan){
+      const secret=hexBytes(await signTicket({secret:this.device.key},this.device.key,'lan-v1'))
+      if(this.closed)return
+      if(this.sender)this.auth=await crypto.subtle.importKey('raw',secret,{name:'HMAC',hash:'SHA-256'},false,['sign'])
+      else{
+        this.box=listenLan(this.lan,secret)
+        await this.box.ready
+        if(this.closed)return
+      }
     }
     this.room=await roomName(this.device.key)
   }
@@ -4205,28 +4355,22 @@ class DeviceLink {
   }
   async mailbox(role,body){
     if(this.closed)return
-    if(this.endpoint){
-      const headers=this.cloud?{Authorization:'Bearer '+this.ticket}:{}
-      const res=await require('obsidian').requestUrl({url:this.endpoint+'/v2/'+this.room+'/'+role,method:body?'PUT':'GET',headers,body,throw:false})
-      if([401,403,429].includes(res.status))throw Object.assign(Error('relay'),{name:res.status===429?'RateLimit':'Unauthorized'})
-      if(res.status===404&&!body)return
-      if(res.status!==200&&res.status!==204)throw Error('relay')
-      return res.text
+    if(this.lan){
+      if(this.sender)return lanRequest(this,body)
+      if(body)this.box.reply=body
+      return this.box.request
     }
-    const vault=this.plugin.app.vault
-    const dir=folder+'/Connections'
-    const path=dir+'/'+this.room.slice(0,32)+'-'+role+'.json'
-    const file=vault.getAbstractFileByPath(path)
-    if(!body)return file instanceof TFile?vault.read(file):undefined
-    for(const name of [folder,dir])if(!vault.getAbstractFileByPath(name)){
-      try{await vault.createFolder(name)}catch(e){if(!vault.getAbstractFileByPath(name))throw e}
-    }
-    if(this.closed)return
-    if(file instanceof TFile)await vault.modify(file,body)
-    else await vault.create(path,body)
+    if(!this.cloud)throw Error('Missing signaling address')
+    const headers={Authorization:'Bearer '+this.ticket}
+    const res=await require('obsidian').requestUrl({url:this.cloud+'/v2/'+this.room+'/'+role,method:body?'PUT':'GET',headers,body,throw:false})
+    if([401,403,429].includes(res.status))throw Object.assign(Error('relay'),{name:res.status===429?'RateLimit':'Unauthorized'})
+    if(res.status===404&&!body)return
+    if(res.status!==200&&res.status!==204)throw Error('relay')
+    return res.text
   }
   close(){
     this.closed=true
+    this.box?.close()
     window.clearTimeout(this.timer)
     if(this.plugin.link===this)this.plugin.link=null
     this.plugin.refreshSession?.()
@@ -4258,26 +4402,26 @@ class DeviceLink {
       const text=await this.mailbox(this.other)
       if(this.closed)return
       const msg=await this.open(text).catch(()=>null)
-      if(text&&!msg&&this.until)this.progress(tr('连接信息已过期或无法解密，请重新扫码','Expired or unreadable message. Scan again.'))
+      if(text&&!msg&&this.until)this.progress(tr=>tr('连接信息已过期或无法解密，请重新扫码','Expired or unreadable message. Scan again.'))
       if(this.closed||p.session?.live)return
       let s=p.session
       if(this.sender){
         if(!s){
           s=this.create()
           this.nonce=uid()
-          this.progress(tr('正在创建 WebRTC 请求','Creating WebRTC request'))
+          this.progress(tr=>tr('正在创建 WebRTC 请求','Creating WebRTC request'))
           const code=await s.local()
           if(s.closed)throw Error()
-          this.progress(tr('正在写入加密请求','Saving encrypted request'))
+          this.progress(tr=>tr('正在写入加密请求','Saving encrypted request'))
           await this.mailbox(this.role,await this.seal({code,nonce:this.nonce}))
-          this.progress(this.endpoint?tr('等待 Mac 应答 · 两端需 v0.19.1 或以上','Waiting for Mac · Both devices need v0.19.1 or later'):tr('请求已写入 · 请先同步 iPad，再同步 Mac，最后同步 iPad','Request saved · Sync iPad, then Mac, then iPad again'))
+          this.progress(tr=>this.lan?tr('等待局域网应答','Waiting for LAN reply'):tr('等待 Mac 应答','Waiting for Mac'))
         }else if(msg?.nonce===this.nonce&&msg.code&&!s.pc.remoteDescription){
-          this.progress(tr('已收到 Mac 应答 · 正在建立直连，请检查局域网权限','Reply received · Connecting. Check local network access'))
+          this.progress(tr=>tr('已收到 Mac 应答 · 正在建立直连，请检查局域网权限','Reply received · Connecting. Check local network access'))
           await s.remote(msg.code)
         }
       }else if(msg?.code&&typeof msg.nonce==='string'&&msg.nonce!==this.seen){
         if(this.until&&msg.at>this.until+10000)throw Error('expired')
-        this.progress(tr('已收到 iPad 请求 · 正在生成应答','Request received · Preparing reply'))
+        this.progress(tr=>tr('已收到 iPad 请求 · 正在生成应答','Request received · Preparing reply'))
         if(s?.live)return
         s?.stop()
         s=this.create()
@@ -4285,34 +4429,42 @@ class DeviceLink {
         const code=await s.local()
         if(!s.closed)await this.mailbox(this.role,await this.seal({code,nonce:msg.nonce}))
         this.seen=msg.nonce
-        this.progress(this.endpoint?tr('应答已发送，等待直连','Reply sent. Waiting for connection'):tr('应答已写入 · 请同步 Mac，再同步 iPad','Reply saved · Sync Mac, then iPad'))
+        this.progress(tr=>tr('应答已发送，等待直连','Reply sent. Waiting for connection'))
       }
       this.failed=false
     }catch(error){
       if(!this.closed){
         if(error?.name==='VersionMismatch'){
-          this.progress(error.message)
+          this.progress(tr=>tr('请将两端升级至 0.19.1 或更高版本','Update both devices to 0.19.1 or later.'))
           this.failed=true
           if(p.session?.link===this)p.session.stop()
           this.timer=window.setTimeout(()=>this.tick(),8000)
           return
         }
         if(error?.name==='Unauthorized'){
-          this.progress(tr('配对授权失效，请重新配对','Authorization expired. Pair again.'))
+          this.progress(tr=>tr('配对授权失效，请重新配对','Authorization expired. Pair again.'))
           this.failed=true
           this.plugin.session?.stop()
           this.timer=window.setTimeout(()=>this.tick(),15000)
           return
         }
+        if(this.lan){
+          this.progress(tr=>this.sender?tr('请检查本地网络权限和 Mac 地址，稍后重试','Check local network access and the Mac address. Retrying'):
+            tr('无法监听局域网地址，请检查 Wi-Fi、地址或重新配对','Cannot listen on this address. Check Wi-Fi or pair again'))
+        }
         const kind=String(error?.name||'Error').replace(/[^a-zA-Z]/g,'').slice(0,32)
-        this.progress((this.status||'').split(' · ')[0]+' · '+kind+tr('，8 秒后重试',' · Retrying in 8s'))
+        if(!this.lan){
+          const prefix=this.statusFor
+          const zh=prefix(cn=>cn).split(' · ')[0],en=prefix((cn,en)=>en).split(' · ')[0]
+          this.progress(tr=>tr(zh,en)+' · '+kind+tr('，8 秒后重试',' · Retrying in 8s'))
+        }
         this.failed=true
         if(p.session?.link===this&&!p.session.live)p.session.stop()
       }
     }
     if(!this.closed){
       p.refreshSession?.()
-      this.timer=window.setTimeout(()=>this.tick(),this.failed?8000:this.endpoint?1100:2500)
+      this.timer=window.setTimeout(()=>this.tick(),this.failed?(this.lan?3000:8000):this.lan?700:1100)
     }
   }
   create(){
@@ -4333,10 +4485,11 @@ class DeviceLink {
   }
 }
 function connectDevice(p,device,until=0){
-  if(!p.options.live||p.session||p.link||!device)return
+  if(!p.options.live||p.session||p.link||!device||retiredPair(device))return
   if(!window.crypto?.subtle||typeof RTCPeerConnection==='undefined')return new Notice(tr('当前环境无法使用设备连接','Device connections unavailable'))
   window.clearTimeout(p.reconnect)
   if(device.cloud&&!device.sender&&p.owner?.origin!==device.cloud)return new Notice(tr('未找到 Mac 信令配置，请检查服务设置','Missing desktop relay configuration'))
+  if(device.lan!==undefined&&(!validLan(device.lan)||device.cloud))return new Notice(tr('无效的局域网配对，请重新扫码','Invalid LAN pairing. Scan again.'))
   p.offline=false
   p.link=new DeviceLink(p,device,until)
   p.refreshSession?.()
@@ -4371,13 +4524,24 @@ function disconnect(p,forget=false){
   p.updateStatusBar?.()
 }
 function deviceDialog(p,incoming,doc=currentDoc()){
+  const {tr,t}=settingsLocale(p)
   if(!p.options.live)return new Notice(tr('请在 Sketchleaf 设置中开启双向实时编辑','Enable Live editing in Sketchleaf settings'))
   if(p.session?.paired)return new Notice(tr('设备已连接，画板自动同步','Connected. Boards sync automatically.'))
+  if(retiredPair(p.device))return new Notice(retiredHelp(tr))
+  if(incoming&&!incoming.cloud&&!incoming.lan)return new Notice(tr('旧版二维码已停用，请使用局域网直连重新扫码','This QR code is obsolete. Scan a new local network code.'))
   if(p.device)return new Notice(tr('本机已有配对，请在设备连接中重连。更换设备前请先保存改动。','Already paired. Reconnect in settings. Save edits before changing devices.'))
   if(p.session||p.link||p.qr)return new Notice(tr('正在配对，请先完成或取消本次配对','Pairing in progress. Finish or cancel it first.'))
   const key=incoming?.key||randomSecret(),until=incoming?Number(incoming.until):Date.now()+180000
   if(!isSecret(key)||!Number.isSafeInteger(until)||until<Date.now()||until>Date.now()+200000)return new Notice(tr('二维码无效或已过期','Invalid or expired QR code'))
-  const cloud=incoming?incoming.cloud:useWorker(p)?p.owner.origin:undefined
+  const method=incoming?null:pairingMethod(p)
+  if(method==='worker'&&!p.owner)return new Notice(tr('请先在连接选项中保存 Worker 地址和密钥','Save the Worker address and key in Connection options first.'))
+  const cloud=incoming?incoming.cloud:method==='worker'?p.owner.origin:undefined
+  let lan=incoming?.lan
+  if(method==='lan'){
+    try{lan=lanTarget(p)}catch{ /* No desktop networking. */ }
+    if(!lan)return new Notice(tr('未找到局域网 IPv4 地址。请检查无线或有线网络。','No private IPv4 address. Check Wi-Fi or Ethernet.'))
+  }
+  if(lan!==undefined&&(!validLan(lan)||cloud!==undefined||incoming?.ticket!==undefined))return new Notice(tr('无效的局域网地址','Invalid LAN address'))
   if((cloud!==undefined&&(!workerOrigin(cloud)||incoming&&!isSecret(incoming.ticket)))||(!cloud&&incoming?.ticket))return new Notice(tr('信令地址或授权无效','Invalid relay or ticket'))
   const d=p.qr=doc.body.createEl('dialog',{cls:'ii-dialog ii-pair'})
   const close=()=>{d.remove();if(p.qr===d)p.qr=null}
@@ -4388,7 +4552,7 @@ function deviceDialog(p,incoming,doc=currentDoc()){
     if(p.link?.until||p.session?.link?.until&&!p.session.paired)disconnect(p)
   }
   d.createEl('h3').textContent=incoming?tr('配对此 Mac？','Pair this Mac?'):tr('用 iPad 相机扫码','Scan with the iPad camera')
-  d.createEl('p').textContent=tr('两端打开同一仓库并连接同一 Wi-Fi。对方可读取和修改仓库中的所有画板，仅与自己的设备配对。','Pair only your own devices on the same Wi-Fi and vault. Both can read and edit all boards in the vault.')+' '+(cloud?tr('加密配对服务 ','Encrypted signaling via ')+cloud:tr('通过仓库同步加密连接信息。','Encrypted connection messages use vault sync.'))
+  d.createEl('p').textContent=tr('两端打开同一仓库并连接可互通的局域网。对方可读取和修改仓库中的所有画板，仅与自己的设备配对。','Pair only your own devices on the same local network and vault. Both can read and edit all boards in the vault.')+' '+(lan?tr('局域网直连 · 仅确认自己 Mac 上显示的地址 ','Local network · Verify the address on your Mac ')+lan:tr('Cloudflare Worker（Beta） ','Cloudflare Worker (Beta) ')+cloud)
   const status=p.qrStatus=d.createEl('p',{attr:{'aria-live':'polite'}})
   const hide=d.createEl('button')
   hide.textContent=tr('收起并继续配对','Keep pairing')
@@ -4396,13 +4560,14 @@ function deviceDialog(p,incoming,doc=currentDoc()){
   hide.onclick=()=>{d.background=true;d.close()}
   const begin=()=>{
     status.textContent=tr('正在准备连接','Preparing connection')
-    connectDevice(p,{key,sender:!!incoming,auto:true,cloud,ticket:incoming?.ticket},until)
+    connectDevice(p,{key,sender:!!incoming,auto:true,cloud,lan,ticket:incoming?.ticket},until)
     hide.hidden=!p.link
     if(!p.link)status.textContent=tr('设备缺少 WebRTC 或加密支持','WebRTC or encryption unavailable')
   }
   if(!incoming){
     let url='obsidian://sketchleaf-pair?key='+key+'&until='+until
-    d.createEl('small').textContent=cloud?tr('两端需 v0.19.1 或更高版本。请在 3 分钟内扫码确认。','Both devices need v0.19.1 or later. Scan within 3 minutes.'):tr('3 分钟内扫码确认。收起后可手动同步，进度见「设备连接」。','Scan and confirm within 3 minutes. Keep pairing to sync manually. Check Device connection for progress.')
+    if(lan)url='obsidian://sketchleaf-lan?key='+key+'&until='+until+'&lan='+encodeURIComponent(lan)
+    d.createEl('small').textContent=lan?tr('两端需 0.44.0+。3 分钟内扫码，允许本地网络访问，无需同步连接文件。','Both devices need 0.44.0+. Scan within 3 minutes and allow local network access. No file sync needed.'):tr('请在 3 分钟内扫码确认。','Scan and confirm within 3 minutes.')
     const canvas=d.createEl('canvas',{cls:'ii-qr'})
     if(cloud){
       canvas.hidden=true
@@ -4417,7 +4582,7 @@ function deviceDialog(p,incoming,doc=currentDoc()){
   }else{
     const yes=d.createEl('button',{cls:'mod-cta'})
     yes.textContent=tr('确认配对','Pair')
-    yes.onclick=()=>{yes.disabled=true;begin()}
+    yes.onclick=()=>{if(Date.now()>until){d.close();new Notice(tr('请重新扫码','Scan again'));return}yes.disabled=true;begin()}
   }
   const cancel=d.createEl('button')
   cancel.textContent=t('取消')
@@ -4512,7 +4677,7 @@ class Mirror {
     window.clearTimeout(this.timer)
     this.paired=true
     if(this.link?.until){
-      remember(this.plugin,{queueId:uid(),key:this.pendingKey,sender:this.sender,auto:true,cloud:this.link.cloud,ticket:this.nextTicket})
+      remember(this.plugin,{queueId:uid(),key:this.pendingKey,sender:this.sender,auto:true,cloud:this.link.cloud,lan:this.link.lan,ticket:this.nextTicket})
       this.pendingKey=null
       this.plugin.qr?.close()
     }
@@ -4936,6 +5101,7 @@ class BoardStream {
   }
 }
 async function mirrorTest(plugin){
+  const {t}=settingsLocale(plugin)
   const endpoint=()=>({app:plugin.app,boards:new Map()})
   const writer=endpoint(),viewer=endpoint()
   function board(device,id){
@@ -4970,6 +5136,7 @@ async function mirrorTest(plugin){
   }finally{window.clearTimeout(timer);tx.stop();rx.stop()}
 }
 async function diagnose(plugin){
+  const {t,tr,chinese}=settingsLocale(plugin)
   const el=currentDoc().body.createDiv({cls:'ii-diagnostic'})
   const board=new Board(Object.assign(Object.create(plugin),{options:{...defaults,live:plugin.options.live}}),uid())
   board.diagnostic=true
@@ -5121,7 +5288,7 @@ async function diagnose(plugin){
       const message=await viewer.open(await writer.seal({probe}))
       check(message?.probe===probe,tr('设备配对加密','Pairing encryption'))
       const qr=el.createEl('canvas')
-      drawQR(qr,'obsidian://sketchleaf-pair?key='+key+'&until='+(Date.now()+180000))
+      drawQR(qr,'obsidian://sketchleaf-lan?key='+key+'&until='+(Date.now()+180000)+'&lan=192.168.1.2%3A50123')
       check(qr.width>100&&qr.width===qr.height,tr('二维码','QR'))
       result+=tr('、二维码与加密配对',' · QR and encryption')
       await mirrorTest(plugin)
@@ -5158,7 +5325,7 @@ class SketchleafSettings extends PluginSettingTab {
     }
   }
   getSettingDefinitions(){
-    const p=this.plugin,label=tr,groups=[]
+    const p=this.plugin,{tr:label,t,value:language}=settingsLocale(p),groups=[]
     const heading=(cn,en)=>groups.push({type:'group',heading:label(cn,en),items:[]})
     const item=(cn,en,desc,help)=>{
       const row={name:label(cn,en),desc:label(desc,help)}
@@ -5174,6 +5341,14 @@ class SketchleafSettings extends PluginSettingTab {
       c.setValue(String(p.options[key])).onChange(value=>p.update({[key]:Number(value)}))
     })
     heading('本机操作','Input on this device')
+    item('设置语言','Settings language','仅影响本机的设置、配对和自检，不改变画板工具栏语言。','Applies to settings, pairing and diagnostics on this device. Board tools follow Obsidian.').addDropdown(c=>{
+      c.addOption('auto',label('跟随 Obsidian','Follow Obsidian')).addOption('zh','简体中文').addOption('en','English')
+      c.setValue(language).onChange(value=>{
+        try{p.app.saveLocalStorage(settingsLanguageKey,value)}
+        catch{new Notice(label('设置语言未保存','Could not save settings language'))}
+        this.refreshControls()
+      })
+    })
     item('操作模式','Input mode','仅保存在本机。电脑支持快捷键和鼠标中键，平板用笔绘图，单指平移，双指缩放。','Local only. Desktop adds shortcuts and middle drag. Draw with a pen on tablets. Drag with one finger and pinch to zoom.').addDropdown(c=>{
       c.addOption('auto',label('自动识别','Automatic')).addOption('desktop',label('电脑 · 鼠标和键盘','Desktop · Mouse and keyboard')).addOption('tablet',label('平板 · 手指和笔','Tablet · Touch and pen'))
       c.setValue(profileName(p)).onChange(mode=>{setInput(p,profileKey,mode);this.refreshControls()})
@@ -5192,8 +5367,8 @@ class SketchleafSettings extends PluginSettingTab {
       })
     }
     heading('画板默认值','Board defaults')
-    pick('paper',papers,'纸张','Paper','单独换过纸张的画板会保留原来的选择。','Boards with a local paper override keep it.')
-    pick('ink',pens,'画笔颜色','Pen color','重新打开画板后生效。','Applies when you reopen a board.')
+    pick('paper',paperNames.map(t),'纸张','Paper','单独换过纸张的画板会保留原来的选择。','Boards with a local paper override keep it.')
+    pick('ink',penNames.map(t),'画笔颜色','Pen color','重新打开画板后生效。','Applies when you reopen a board.')
     pick('width',{2:t('细'),4:t('中'),8:t('粗')},'笔画粗细','Stroke width','只影响之后绘制的笔迹。','Applies to new strokes after reopening a board.')
     toggle('openNew','插入后直接编辑','Edit new boards immediately','关闭后需点击画板右下角的编辑按钮。','Turn off to start in viewing mode.')
     heading('书写','Drawing')
@@ -5203,7 +5378,7 @@ class SketchleafSettings extends PluginSettingTab {
     heading('跨设备','Devices')
     toggle('live','双向实时编辑','Live editing','点完成后发送本机草稿，由扫码设备保存。关闭保留配对。','Tap Done to send local edits. The scanning device saves. Turning this off keeps the pairing.')
     groups.at(-1).items.push({
-      name:tr('配对与维护','Pairing and maintenance'),
+      name:label('配对与维护','Pairing and maintenance'),
       aliases:['Cloudflare','QR','WebRTC','Diagnostics','Reset','自检','重置','配对','自动重连'],
       render:setting=>{
         setting.settingEl.classList.add('ii-settings-host')
@@ -5221,7 +5396,7 @@ class SketchleafSettings extends PluginSettingTab {
     return groups
   }
   renderDevices(el){
-    const p=this.plugin,label=tr
+    const p=this.plugin,{tr:label}=settingsLocale(p)
     const item=(cn,en,desc,help)=>new Setting(el).setName(label(cn,en)).setDesc(label(desc,help))
     const section=(cn,en)=>{
       const box=el.createEl('details',{cls:'ii-settings-more'})
@@ -5250,9 +5425,10 @@ class SketchleafSettings extends PluginSettingTab {
       .setDesc(label('移除前请先确认改动已保存。','Wait for saved changes before removing.'))
       .addButton(btn=>btn.setButtonText(label('移除配对','Forget')).onClick(()=>disconnect(p,true)))
     const canConfigure=!!require('obsidian').Platform?.isDesktopApp&&!!p.app.secretStorage
-    if(canConfigure){
+    let relayFields
+    const createRelayFields=()=>{
       let origin,key
-      const config=new Setting(more).setName(label('私有中继','Private relay'))
+      const config=new Setting(more).setName(label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)'))
         .setDesc(label('可选。输入自己的 Worker 地址及密钥，保存在 Obsidian 密钥存储。请先断开连接。','Optional. Disconnect first. Save your Worker origin and key in Obsidian secret storage.'))
       config.settingEl.classList.add('ii-relay-fields')
       const files=config.settingEl.createEl('input',{attr:{type:'file',multiple:''}})
@@ -5279,31 +5455,58 @@ class SketchleafSettings extends PluginSettingTab {
             new Notice(label('已保存私有中继','Private relay saved'))
           }catch{new Notice(label('请断开连接，核对中继地址、64 位十六进制密钥和密钥存储','Disconnect and check the origin, 64-digit hex key and secret storage'))}
         }))
+      return config.settingEl
     }
-    const cloud=p.owner&&new Setting(more).setName(label('Cloudflare 快速配对','Cloudflare pairing'))
-      .setDesc(label('关闭后通过仓库同步连接信息。','Turn off to use vault signaling.'))
-      .addToggle(c=>c.setValue(useWorker(p)).onChange(on=>p.app.saveLocalStorage('sketchleaf:vault-only',on?'no':'yes')))
+    const desktop=!!require('obsidian').Platform?.isDesktopApp
+    let method,network
+    if(desktop){
+      method=new Setting(more).setName(label('新配对方式','New pairing method'))
+        .setDesc(label('仅用于新配对，默认使用局域网直连。','Applies to new pairings. Local network is the default.'))
+        .addDropdown(c=>{
+          c.addOption('lan',label('局域网直连（默认）','Local network (default)'))
+          if(canConfigure||p.owner)c.addOption('worker',label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)'))
+          c.setValue(pairingMethod(p)).onChange(value=>{p.app.saveLocalStorage(pairingPreference,value);p.refreshSession?.()})
+        })
+      let addresses=[]
+      try{addresses=lanAddresses()}catch{ /* The QR dialog reports unavailable network interfaces. */ }
+      if(addresses.length>1)network=new Setting(more).setName(label('局域网地址','Local network address')).addDropdown(c=>{
+        for(const ip of addresses)c.addOption(ip,ip)
+        const saved=p.app.loadLocalStorage('sketchleaf:lan-ip')
+        c.setValue(addresses.includes(saved)?saved:addresses[0]).onChange(ip=>p.app.saveLocalStorage('sketchleaf:lan-ip',ip))
+      })
+    }
     p.refreshSession=()=>{
       const session=p.session,paired=!!p.device,active=!!session||!!p.link,enabled=p.options.live
       const mobile=!!require('obsidian').Platform?.isMobile
       device.settingEl.hidden=!enabled
       companion.settingEl.hidden=!enabled||!session?.paired||!session.sender||!!p.companion
-      more.hidden=!enabled||(!paired&&!canConfigure&&(!cloud||active))
-      reconnect.settingEl.hidden=forget.settingEl.hidden=!paired
-      if(cloud)cloud.settingEl.hidden=paired||active
+      more.hidden=!enabled||(!paired&&!desktop)
+      const retired=retiredPair(p.device)
+      forget.settingEl.hidden=!paired
+      reconnect.settingEl.hidden=!paired||retired
+      if(method)method.settingEl.hidden=paired||active
+      const mode=p.device||p.link?.device||session?.link?.device
+      const choice=mode?(mode.cloud?'worker':mode.lan?'lan':null):pairingMethod(p)
+      if(network)network.settingEl.hidden=paired||active||choice!=='lan'
+      if(canConfigure&&enabled&&choice==='worker'){
+        relayFields??=createRelayFields()
+      }else if(relayFields){
+        relayFields.remove()
+        relayFields=null
+      }
       auto.setValue(!!p.device?.auto)
-      primary.buttonEl.hidden=mobile&&!paired&&!active
+      primary.buttonEl.hidden=retired||mobile&&!paired&&!active
       primary.setButtonText(active?(session?.paired?label('断开','Disconnect'):label('取消','Cancel')):
         paired?label('连接','Connect'):label('显示二维码','Show QR'))
-      const peer=peerDetail(session)
+      const peer=peerDetail(session,label)
       const compatNote=session?.paired&&!session.peerInfo?.decimal?label(' · 对端为旧版，已启用兼容模式',' · Legacy peer compatibility active'):''
-      const state=p.link?.status||(session?.paired?
+      const state=p.link?.statusFor?.(label)||p.link?.status||(session?.paired?
         label('已连接 · '+peer+' · 全部画板自动同步'+compatNote,'Connected · '+peer+' · All boards sync automatically'+compatNote):
         active?label('正在连接…','Connecting…'):paired?label('已配对 · 未连接','Paired · Offline'):
         mobile?label('用相机扫描 Mac 上的二维码。','Scan the QR on Mac with Camera.'):
-        label('两端打开同一仓库，连接同一 Wi-Fi 后扫码。','Scan on the same Wi-Fi with the same vault open.'))
+        label('两端打开同一仓库，连接可互通的局域网后扫码。','Scan on the same local network with the same vault open.'))
       device.settingEl.dataset.conn=session?.paired?'connected':active?'connecting':paired?'offline':'unpaired'
-      device.setDesc(state)
+      device.setDesc(retired?retiredHelp(label):mode?state+' · '+(mode.lan?label('局域网直连','Local network'):label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)')):state)
     }
     p.refreshSession()
     const maintenance=section('自检与重置','Diagnostics and reset')
@@ -5336,7 +5539,7 @@ module.exports=class Sketchleaf extends Plugin {
     el.textContent=''
     el.createEl('span',{cls:'ii-status-dot'})
     el.createEl('span').textContent=text
-    el.title=state==='connected'?tr('已连接 '+peerDetail(session)+' · 点击管理或断开','Connected to '+peerDetail(session)+' · Click to manage'):
+    el.title=retiredPair(this.device)?retiredHelp(tr):state==='connected'?tr('已连接 '+peerDetail(session)+' · 点击管理或断开','Connected to '+peerDetail(session)+' · Click to manage'):
       state==='connecting'?(this.link?.status||tr('正在连接…','Connecting…')):
       tr('已配对（未连接）· 点击重连或管理','Paired (offline) · Click to reconnect')
   }
@@ -5349,7 +5552,7 @@ module.exports=class Sketchleaf extends Plugin {
     }
     const menu=new Menu()
     const session=this.session,active=!!session||!!this.link,paired=!!this.device
-    const summary=session?.paired?tr('已连接：'+peerDetail(session),'Connected: '+peerDetail(session)):
+    const summary=retiredPair(this.device)?tr('旧配对方式已停用','Pairing method retired'):session?.paired?tr('已连接：'+peerDetail(session),'Connected: '+peerDetail(session)):
       active?(this.link?.status||tr('正在连接…','Connecting…')):
       paired?tr('已配对 · 当前未连接','Paired · Offline'):tr('未配对设备','Not paired')
     menu.addItem(item=>item.setTitle(summary).setDisabled(true))
@@ -5360,7 +5563,7 @@ module.exports=class Sketchleaf extends Plugin {
     }else if(active){
       menu.addItem(item=>item.setTitle(tr('取消连接','Cancel connection')).setIcon('x').onClick(()=>disconnect(this)))
     }else if(paired){
-      menu.addItem(item=>item.setTitle(tr('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
+      if(!retiredPair(this.device))menu.addItem(item=>item.setTitle(tr('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
     }else{
       menu.addItem(item=>item.setTitle(tr('显示配对二维码','Show pairing QR')).setIcon('qr-code').onClick(()=>deviceDialog(this)))
     }
@@ -5390,7 +5593,7 @@ module.exports=class Sketchleaf extends Plugin {
       delete snapshot.live
     }catch{ /* The live preference remains in the plugin settings as a fallback. */ }
     this.saving=Promise.resolve(this.saving).then(()=>this.saveData(snapshot)).catch(()=>{
-      new Notice(chinese?'设置未保存，请检查仓库写入权限。':'Could not save settings. Check vault write access.')
+      new Notice(settingsLocale(this).tr('设置未保存，请检查仓库写入权限。','Could not save settings. Check vault write access.'))
     })
     await this.saving
   }
@@ -5409,13 +5612,18 @@ module.exports=class Sketchleaf extends Plugin {
     this.inputTablet=tabletMode(this)
     this.owner=loadOwner(this.app)
     this.device=localDevice(this)
+    if(retiredPair(this.device))this.offline=true
     if(this.addStatusBarItem){
       this.statusBarEl=this.addStatusBarItem()
       this.statusBarEl.classList.add('ii-statusbar','mod-clickable')
       this.statusBarEl.addEventListener('click',e=>this.showConnectionMenu(e))
       this.updateStatusBar()
     }
-    this.registerObsidianProtocolHandler?.('sketchleaf-pair',args=>deviceDialog(this,args))
+    this.registerObsidianProtocolHandler?.('sketchleaf-pair',args=>{if(args.lan===undefined)deviceDialog(this,args)})
+    this.registerObsidianProtocolHandler?.('sketchleaf-lan',args=>{
+      if(validLan(args.lan)&&isSecret(args.key))deviceDialog(this,args)
+      else new Notice(tr('无效的局域网二维码','Invalid LAN QR code'))
+    })
     if(this.options.live&&this.device?.auto)connectDevice(this,this.device)
     this.addSettingTab(new SketchleafSettings(this))
     const vault=this.app.vault

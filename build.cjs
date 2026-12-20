@@ -9,6 +9,7 @@ const modules = [
   'src/geometry.js',
   'src/input.js',
   'src/panel.js',
+  'src/lan.js',
   'src/sync.js',
   'src/plugin.js',
 ]

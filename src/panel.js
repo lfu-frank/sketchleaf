@@ -7,6 +7,31 @@ class Panel extends MarkdownRenderChild {
     this.win=root.ownerDocument.defaultView
     this.root=root
     root.contentEditable='false'
+    const hostBlock=this.hostBlock=this.containerEl.closest?.('.cm-preview-code-block.cm-lang-sketchleaf, .cm-preview-code-block.cm-lang-inline-ink')||null
+    if(hostBlock){
+      const observedActions=new WeakSet()
+      const syncHost=()=>{
+        const active=hostBlock.classList.contains('cm-lang-sketchleaf')||hostBlock.classList.contains('cm-lang-inline-ink')
+        const hasBoard=active&&!!hostBlock.querySelector('.sketchleaf-board')
+        if(hostBlock.classList.contains('ii-has-board')!==hasBoard)hostBlock.classList.toggle('ii-has-board',hasBoard)
+        for(const el of hostBlock.children){
+          if(!el.classList.contains('embed-actions'))continue
+          if(this.hostObserver&&!observedActions.has(el)){
+            observedActions.add(el)
+            this.hostObserver.observe(el,{childList:true})
+          }
+          const onlyEdit=hasBoard&&el.children.length===1&&!!el.firstElementChild?.classList.contains('edit-block-button')
+          if(el.classList.contains('ii-only-edit-action')!==onlyEdit)el.classList.toggle('ii-only-edit-action',onlyEdit)
+        }
+      }
+      this.syncHostBlock=syncHost
+      if(typeof MutationObserver!=='undefined'){
+        this.hostObserver=new MutationObserver(syncHost)
+        this.hostObserver.observe(hostBlock,{childList:true,attributes:true,attributeFilter:['class']})
+        if(this.containerEl!==hostBlock)this.hostObserver.observe(this.containerEl,{childList:true})
+      }
+      syncHost()
+    }
     const prefsDefault=b.plugin.options
     const tablet=b.plugin.inputTablet??tabletMode(b.plugin)
     this.prefs=this.parent?.prefs||{mode:'select',ink:prefsDefault.ink,marker:0,width:prefsDefault.width}
@@ -194,6 +219,7 @@ class Panel extends MarkdownRenderChild {
         else if(this.tablet&&isShape)p.shapeInk=i
         else {p.ink=i;if(p.mode==='cut'||p.mode==='erase'||p.mode==='pan')p.mode=this.shapePage?p.lastShape||'line':p.lastInk||'pen'}
       })
+      btn.classList.add('ii-swatch')
       btn.createEl('span')
       return btn
     })
@@ -587,7 +613,7 @@ class Panel extends MarkdownRenderChild {
           this.paintLive()
         }
         const cursors={nw:'nwse-resize',se:'nwse-resize',ne:'nesw-resize',sw:'nesw-resize',n:'ns-resize',s:'ns-resize',e:'ew-resize',w:'ew-resize'}
-        canvas.style.cursor=rh?cursors[rh.handle]:port?'crosshair':this.handleAt(at)?'grab':'default'
+        canvas.style.setProperty('--ii-cursor',rh?cursors[rh.handle]:port?'crosshair':this.handleAt(at)?'grab':'default')
       }
       const penContact=e.pointerType==='pen'&&((e.buttons&1)||e.pressure>0||!!(e.buttons&32))
       if(!this.active&&this.editing&&e.pointerType==='pen'&&!penContact){
@@ -969,6 +995,7 @@ class Panel extends MarkdownRenderChild {
     if(h>0)ph.style.height=h+'px'
     if(this.root.parentElement)this.root.before(ph)
     const dialog=this.fullscreenDialog=doc.body.createEl('dialog',{cls:'ii-dialog ii-desktop-dialog'})
+    dialog.classList.toggle('ii-dark-dialog',!!this.dark)
     dialog.setAttribute('aria-label',t('编辑画板'))
     dialog.appendChild(this.root)
     dialog.oncancel=e=>{
@@ -2443,17 +2470,21 @@ class Panel extends MarkdownRenderChild {
     const tools=(...names)=>names.map(name=>this.tools.get(name))
     this.shapeGroup.replaceChildren(...tools('rect','oval','line','curve','arrow','connect','auto'))
     this.moreOpen=false
-    this.viewGroup.replaceChildren(this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.fitBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
     this.common.replaceChildren(...tools('erase','cut','text'))
     if(tablet){
       this.inkGroup.replaceChildren(...tools('pen','marker'))
-      this.extra.replaceChildren(...tools('pan'),this.viewGroup)
+      this.extra.replaceChildren(...tools('pan'),this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
       this.quick.replaceChildren(this.inkGroup,...tools('erase','select','lasso'),this.shapeTab,...tools('text'),this.styleBtn,this.moreBtn)
       this.finishGroup.replaceChildren(this.fitBtn,this.palmBtn,this.dockPosBtn,this.zenBtn,...(this.expandBtn?[this.expandBtn]:[]),this.done)
       this.bar.replaceChildren(this.historyGroup,this.finishGroup)
-      this.popBody.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths)
-      this.optionStrip.replaceChildren(this.padPopover,this.quick)
+      if(this.parent||this.companion){
+        this.popBody.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths)
+        this.optionStrip.replaceChildren(this.padPopover,this.quick)
+      }else{
+        this.optionStrip.replaceChildren(this.extra,this.shapeGroup,this.actions,this.radii,this.palette,this.widths,this.quick)
+      }
     }else{
+      this.viewGroup.replaceChildren(this.paperBtn,this.zoomOutBtn,this.zoomBtn,this.zoomInBtn,this.fitBtn,this.minimapBtn,this.themeBtn,this.exportBtn,this.tabletBtn,this.templates)
       this.tabs.appendChild(this.shapeTab)
       this.navigation.replaceChildren(...tools('select','lasso','pan'))
       this.inkGroup.replaceChildren(...tools('pen','marker'))
@@ -2494,6 +2525,7 @@ class Panel extends MarkdownRenderChild {
     if(!(fromBoard&&this.active?.pen&&this.active.startedAsInk))this.paint()
     this.dark=isDarkCanvas(this)
     this.root.classList.toggle('ii-dark-canvas',this.dark)
+    this.fullscreenDialog?.classList.toggle('ii-dark-dialog',this.dark)
     this.root.classList.toggle('ii-editing',this.editing)
     const fullPad=tablet&&(!!this.parent||!!this.companion)
     const dock=fullPad?padDockPos(b.plugin):'bottom'
@@ -2651,9 +2683,10 @@ class Panel extends MarkdownRenderChild {
     const ta=this.editing?'none':'auto'
     if(this.canvas.style.touchAction!==ta)this.canvas.style.touchAction=ta
     const cur=!this.editing?'default':p.mode==='pan'?'grab':p.mode==='text'?'text':p.mode==='select'?'default':'crosshair'
-    if(this.canvas.style.cursor!==cur)this.canvas.style.cursor=cur
+    if(this.lastCursor!==cur){this.lastCursor=cur;this.canvas.style.setProperty('--ii-cursor',cur)}
   }
   onunload() {
+    this.hostObserver?.disconnect()
     this.removeKeys()
     this.removeZoom?.()
     this.resizer?.disconnect()
@@ -2674,5 +2707,9 @@ class Panel extends MarkdownRenderChild {
     if(!this.board.diagnostic&&!this.board.views.size)this.board.plugin.session?.visibility(this.board,false)
     this.board.release()
     this.root.remove()
+    if(this.hostBlock){
+      this.hostBlock.classList.remove('ii-has-board')
+      for(const el of this.hostBlock.children)el.classList.remove('ii-only-edit-action')
+    }
   }
 }

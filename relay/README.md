@@ -1,10 +1,10 @@
-# Optional Cloudflare pairing
+# Optional Cloudflare pairing (Beta)
 
-**Start with [vault sync](../README.md#use-a-mac-and-ipad-without-cloudflare).** It works even for live editing. Set up a Worker only if you want to skip syncing connection files when devices connect.
+**Start with [local network pairing](../README.md#use-a-mac-and-ipad-without-cloudflare).** Use a Worker if you cannot open a local listener. Both methods require direct WebRTC connectivity.
 
 | What moves | How it travels |
 | --- | --- |
-| Encrypted connection messages | Vault sync by default, or your private Worker |
+| Encrypted connection messages | Local network by default or your private Worker |
 | Live drawing edits | Directly between devices over WebRTC on the same network |
 | Notes and saved SVGs | Your usual vault sync |
 
@@ -49,11 +49,11 @@ npx wrangler@latest deploy --config relay/wrangler.toml --secrets-file "$HOME/.c
 
 ### 3. Connect Sketchleaf
 
-1. Enable **Live editing**. If switching from an existing vault pairing, confirm all edits are saved on both devices before choosing **Disconnect → Change device → Forget** on each.
-2. On the Mac, open **Settings → Sketchleaf → Connection options → Private relay**. Paste the HTTPS address. Choose **Import files**, press `⌘⇧G` in the file picker, enter `~/.config/sketchleaf/` and select `signal.json`. Verify the address and select **Save relay**.
-3. Enable **Cloudflare pairing**, select **Show QR** and scan with the iPad camera. Confirm within three minutes. Look for **Connected** on both devices. Keep the QR private.
+1. Enable **Live editing**. If switching from an existing local network pairing, confirm all edits are saved on both devices before choosing **Disconnect → Change device → Forget** on each.
+2. On the Mac, open **Settings → Sketchleaf → Connection options → New pairing method → Cloudflare Worker (Beta)**. Paste the HTTPS address. Choose **Import files**, press `⌘⇧G` in the file picker, enter `~/.config/sketchleaf/` and select `signal.json`. Verify the address and select **Save relay**.
+3. Select **Show QR** and scan with the iPad camera. Confirm within three minutes. Look for **Connected** on both devices. Keep the QR private.
 
-To switch back, save all edits, forget the pairing on both devices and turn off **Cloudflare pairing** before showing a new QR.
+To switch back, save all edits, forget the pairing on both devices and select **Local network** before showing a new QR.
 
 <details>
 <summary>Privacy, existing installations and testing</summary>
