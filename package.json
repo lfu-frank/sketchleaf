@@ -2,13 +2,15 @@
   "name": "sketchleaf",
   "private": true,
   "scripts": {
-    "test": "node test.cjs",
+    "test": "node relay/test.mjs && node test.cjs",
     "package": "node package.cjs"
   },
   "devDependencies": {
-    "playwright": "^1.65.1"
+    "jsqr": "^1.4.0",
+    "playwright": "^1.65.1",
+    "qrcode-generator": "^2.0.4"
   },
-  "version": "0.9.0",
+  "version": "0.24.0",
   "author": "franklin",
   "license": "MIT"
 }

@@ -52,12 +52,12 @@
 }
 .ii-board .ii-tabs button[aria-pressed=true] {background:var(--ii-base);box-shadow:0 1px 4px #14284618}
 .ii-board .ii-tabs button{height:30px;border-radius:7px}
-.ii-board .ii-options button span {
+.ii-board .ii-palette button span {
   width:17px;height:17px;border-radius:50%;display:block;
   box-shadow:inset 0 0 0 1px #0001;
 }
-.ii-board .ii-options button:has(span){background:transparent}
-.ii-board .ii-options button[aria-pressed=true] span{
+.ii-board .ii-palette button:has(span){background:transparent}
+.ii-board .ii-palette button[aria-pressed=true] span{
   outline:2px solid var(--ii-muted);outline-offset:3px;
 }
 .ii-board .ii-options small {color:var(--ii-muted);font-size:12px;padding:0 6px}
@@ -69,6 +69,7 @@
 .ii-board .ii-launcher,.ii-board .ii-status {position:absolute;z-index:2;bottom:10px}
 .ii-board .ii-launcher {right:10px}
 .ii-board .ii-status {left:10px;max-width:calc(100% - 105px)}
+.ii-board .ii-status.ii-passive,.ii-board .ii-status.ii-passive * {pointer-events:none}
 .ii-board .ii-edit,.ii-board .ii-info {
   background:#ffffffed;color:#394c64;border:1px solid #dce2eb;
   box-shadow:0 2px 7px #223c5e0e;border-radius:18px;padding:0 12px;
@@ -78,11 +79,8 @@
 .ii-board .ii-error {color:#b32629}
 .ii-board canvas {
   display:block;width:100%;height:auto;
-  background:radial-gradient(#dae1eb 0.85px,transparent 1px) 0 0/20px 20px, white;
+  background:white;
 }
-.ii-board canvas[data-paper="1"] {background:linear-gradient(#dce5ee 1px,transparent 1px),linear-gradient(90deg,#dce5ee 1px,transparent 1px),white}
-.ii-board canvas[data-paper="2"] {background:linear-gradient(#dce5ee 1px,transparent 1px) white}
-.ii-board canvas[data-paper="3"] {background:white}
 @media (pointer:coarse){
   .ii-board button,.ii-board .ii-tabs button {min-width:40px;height:40px}
 }
@@ -109,13 +107,8 @@ dialog.ii-dialog::backdrop {background:#0d172bb0}
 .ii-dialog .ii-board {margin:0}
 .ii-board .ii-viewport {width:100%;aspect-ratio:1200/640;overflow:auto;overscroll-behavior:contain;position:relative}
 .ii-board .ii-viewport canvas {max-width:none;max-height:none;display:block}
-.ii-board .ii-viewport canvas[data-paper="1"] {background-size:calc(100% / 30) 24px}
-.ii-board .ii-viewport canvas[data-paper="2"] {background-size:100% 32px}
 dialog.ii-pair {width:min(460px,92vw);padding:22px;line-height:1.55}
 .ii-pair h3 {margin:0}
-.ii-pair textarea {width:100%;height:110px;resize:vertical;font-size:13px;word-break:break-all}
-.ii-pair .ii-group {display:flex;flex-wrap:wrap;gap:8px;margin:16px 0}
-.ii-pair .ii-group button {min-height:38px}
 
 /* Sketchleaf has its own edit controls. Leave other Live Preview blocks alone. */
 .cm-preview-code-block:is(.cm-lang-inline-ink,.cm-lang-sketchleaf):has(.sketchleaf-board) .edit-block-button,
@@ -135,8 +128,137 @@ dialog.ii-text {width:min(420px,92vw);padding:18px}
   .ii-board .ii-tools button {height:44px;min-width:44px}
   .ii-board .ii-tabs span {display:none}
 }
-.ii-board .ii-common {position:sticky;left:0;z-index:1;background:var(--ii-base)}
-.ii-board .ii-options .ii-group:first-child {position:sticky;left:0;z-index:1;background:var(--ii-base)}
-@container (max-width:400px){
-  .ii-board .ii-common {position:static}
+.ii-qr {display:block;width:min(100%,280px);height:auto;margin:12px auto;image-rendering:pixelated}
+dialog.ii-companion {
+  width:100vw;height:100dvh;max-width:100vw;max-height:100dvh;margin:0;
+  padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  border:0;background:var(--background-primary,white);color:var(--text-normal);box-sizing:border-box
 }
+.ii-companion[open] {display:flex;flex-direction:column}
+.ii-companion-head {display:flex;align-items:center;justify-content:space-between;padding:8px 16px;gap:12px;font-size:14px}
+.ii-host {flex:1;display:grid;place-items:center;min-height:0;overflow:auto;background:var(--background-secondary)}
+.ii-host .ii-board {width:min(100vw,calc((100dvh - 200px)*1.875));max-width:100%;margin:0}
+.ii-launcher .ii-edit + .ii-edit {margin-left:4px}
+.ii-board.ii-grab canvas {cursor:grab!important}
+.ii-board.ii-grab canvas:active {cursor:grabbing!important}
+.ii-board[data-input="desktop"] .ii-tools button {height:30px;min-width:30px;padding:0 6px}
+.ii-board[data-input="desktop"] .ii-tools {padding:4px 6px}
+.ii-board[data-input="tablet"] .ii-tools button,
+.ii-board[data-input="tablet"] .ii-launcher button {height:46px;min-width:46px}
+.ii-board[data-input="tablet"] .ii-tools button svg {width:21px;height:21px}
+.ii-board[data-input="tablet"] .ii-strip {touch-action:pan-x}
+.ii-keys > div {display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0}
+.ii-keys kbd {white-space:nowrap;color:var(--text-normal);background:var(--background-secondary);padding:3px 7px;border-radius:5px}
+
+.ii-board .ii-options {border-top:1px solid var(--ii-line);border-bottom:0}
+.ii-board[data-input="desktop"] .ii-tools:first-child .ii-group + .ii-group {
+  border-left:1px solid var(--ii-line);padding-left:6px;
+}
+.ii-board[data-input="desktop"] .ii-common {border:0;padding-right:0}
+.ii-board[data-input="desktop"] .ii-strip {gap:5px}
+.ii-board[data-input="tablet"] .ii-history {border:0;padding:0}
+.ii-board[data-input="tablet"] .ii-options {justify-content:center;padding:6px;background:var(--ii-soft)}
+.ii-board[data-input="tablet"] .ii-options .ii-strip {
+  flex:0 1 auto;gap:4px;background:var(--ii-base);border-radius:14px;
+  padding:3px;box-shadow:0 1px 4px #14284618;
+}
+.ii-board[data-input="tablet"] .ii-group {gap:0}
+.ii-board[data-input="tablet"] .ii-tabs {padding:0}
+.ii-board[data-input="tablet"] .ii-tools button {border-radius:11px}
+@container (max-width:880px){
+  .ii-board[data-input="tablet"] .ii-tabs span {display:none}
+}
+
+.ii-board[data-input="desktop"] .ii-tools .ii-strip {flex-wrap:nowrap;overflow-x:auto}
+.ii-board[data-input="desktop"] .ii-tools .ii-group {gap:1px;flex-wrap:nowrap}
+.ii-board[data-input="desktop"] .ii-tools button {box-sizing:border-box;width:auto;min-width:30px;height:30px;min-height:30px;padding:0 6px}
+.ii-board[data-input="desktop"] .ii-history {border:0;padding:0}
+.ii-board .ii-actions {border-right:1px solid var(--ii-line);padding-right:5px}
+.ii-board .ii-actions button:last-child:not(:disabled):hover {color:var(--text-error,#c33)}
+.ii-board[data-input="tablet"] .ii-actions {position:sticky;left:0;background:var(--ii-base);z-index:1}
+@container (max-width:680px){
+  .ii-board[data-input="desktop"] .ii-done span,.ii-board[data-input="desktop"] .ii-actions small {display:none}
+  .ii-board[data-input="desktop"] .ii-tools button {min-width:27px;padding:0 4px}
+}
+
+.ii-settings-more {margin-block:8px}
+.ii-settings-more > summary {padding:10px 0;color:var(--text-muted);cursor:pointer;font-size:var(--font-ui-small)}
+.ii-settings-more > summary:hover,.ii-settings-more[open] > summary {color:var(--text-normal)}
+.ii-settings-more[hidden],.ii-settings-more [hidden],.ii-device-settings [hidden] {display:none!important}
+
+.ii-board .ii-widths {padding:2px;background:var(--ii-soft);border-radius:14px}
+.ii-board .ii-widths i {display:block;width:23px;border-radius:8px;background:currentColor;transform:rotate(-18deg)}
+.ii-board .ii-widths button[aria-pressed=true] {background:var(--ii-base);box-shadow:0 1px 4px #14284622;color:var(--ii-ink)}
+.ii-board[data-input="tablet"] .ii-widths button {padding:0 8px}
+.ii-board[data-input="desktop"] .ii-tools button:hover:not(:disabled) {background:var(--background-modifier-hover,#e9edf4)}
+.ii-keys {max-height:85dvh;overflow-y:auto}
+
+@container (max-width:480px){
+  .ii-board[data-input="tablet"] .ii-tools {padding-inline:3px;gap:1px}
+  .ii-board[data-input="tablet"] .ii-tools button {min-width:44px;min-height:44px;padding-inline:5px}
+  .ii-board[data-input="tablet"] .ii-widths {padding-inline:0}
+}
+
+.ii-board .ii-partial span {font-size:12px}
+.ii-board .ii-partial svg {stroke-width:1.8}
+.ii-board .ii-paths {justify-content:center;gap:6px;background:var(--ii-soft)}
+.ii-board select.ii-choice {
+  display:block;flex:0 1 auto;min-width:0;height:30px;max-width:100%;
+  font-size:13px;font-weight:500;border:1px solid var(--ii-line);
+  border-radius:8px;color:var(--ii-ink);background-color:var(--ii-base);
+  box-shadow:none;padding-inline:9px 22px;cursor:pointer;
+}
+.ii-board .ii-palette select.ii-choice {flex:none}
+.ii-board[data-input="tablet"] select.ii-choice {height:44px;font-size:14px}
+@container (max-width:540px){
+  .ii-board .ii-paths {gap:3px}
+  .ii-board .ii-paths select.ii-choice {font-size:12px;padding-inline:5px 14px}
+  .ii-board .ii-paths select:first-child {flex:1 1 auto}
+}
+
+/* Keep the primary pen controls reachable without scrolling on a phone. */
+.ii-board[data-input="tablet"] .ii-tools:first-child .ii-strip {justify-content:center;gap:4px}
+.ii-board[data-input="tablet"] .ii-options .ii-strip {
+  flex:1;flex-wrap:wrap;justify-content:center;overflow:visible;
+  padding:3px;row-gap:3px;column-gap:8px;
+}
+.ii-board[data-input="tablet"] .ii-options .ii-group {max-width:100%;flex-wrap:wrap;justify-content:center}
+.ii-board[data-input="tablet"] .ii-options :is(.ii-extra,.ii-shape-tools) {
+  flex-basis:100%;padding-bottom:3px;border-bottom:1px solid var(--ii-line)
+}
+.ii-board[data-input="tablet"] .ii-options .ii-end {margin:0}
+.ii-board[data-input="tablet"] .ii-quick {order:1}
+.ii-board[data-input="tablet"] .ii-quick button[aria-pressed=true] {color:var(--ii-accent)}
+.ii-board[data-input="tablet"] .ii-options .ii-actions {position:static}
+@container (max-width:670px) {
+  .ii-board[data-input="tablet"] .ii-quick {flex-basis:100%}
+  .ii-board[data-input="tablet"] .ii-quick button span {display:none}
+  .ii-board[data-input="tablet"] .ii-quick button {width:clamp(44px,15cqi,56px)}
+}
+@container (max-width:384px) {
+  .ii-board[data-input="tablet"] .ii-tools:first-child {flex-wrap:wrap}
+  .ii-board[data-input="tablet"] .ii-tools:first-child .ii-strip {order:1;flex-basis:100%}
+  .ii-board[data-input="tablet"] .ii-tools:first-child .ii-strip:has(.ii-widths[hidden]) {order:0;flex-basis:auto}
+}
+
+.ii-board .ii-actions select.ii-choice {width:88px;flex:none}
+.ii-board[data-input="tablet"] .ii-actions select.ii-choice {min-width:90px}
+
+dialog.ii-library {width:min(510px,94vw);padding:20px;box-sizing:border-box;overflow:auto}
+.ii-library h3 {margin:0 0 16px}
+.ii-library h4 {margin:20px 0 8px}
+.ii-library .ii-cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.ii-library .ii-cards button {height:auto;display:flex;flex-direction:column;gap:6px;padding:6px 4px 9px;white-space:normal}
+.ii-library .ii-cards img {width:100%;border-radius:5px;aspect-ratio:1.875}
+.ii-library .ii-text-row :first-child {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ii-library button {min-height:44px}
+.ii-library small {color:var(--text-muted)}
+.ii-library .ii-library-close {margin-top:16px;width:100%}
+
+.ii-board .ii-palette select.ii-favorites {width:84px;flex:none}
+.ii-board .ii-radii {background:var(--ii-soft);padding:2px;border-radius:12px}
+.ii-board .ii-radii small {padding:0 8px;color:var(--ii-muted)}
+.ii-board .ii-radii i {display:block;border-radius:50%;border:1.5px solid currentColor;box-sizing:border-box}
+.ii-board .ii-radii button[aria-pressed=true] i {background:var(--ii-base);color:var(--ii-accent)}
+.ii-board .ii-actions button:last-of-type:not(:disabled):hover {color:var(--text-error,#c33)}
+.ii-board[data-input="tablet"] .ii-actions {border:0;padding:0}

@@ -3,3 +3,6 @@ dist/
 .DS_Store
 # Local acceptance notes may include private vault names.
 RELEASES.md
+.wrangler/
+.dev.vars*
+.env*
