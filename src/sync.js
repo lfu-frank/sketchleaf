@@ -14,10 +14,11 @@ function parseFrame(data){
   if(![640,1280,1920,2560].includes(height)||!Array.isArray(lines)||lines.length>25000)throw Error(t('画板数据无效'))
   checkStrokeIds(lines)
   for(const l of lines){
-    if(l.text!==undefined&&(!cleanText(l.text)||![18,24,32,40,56,72].includes(l.size)||l.points?.length!==2))throw Error(t('画板数据无效'))
+    if(l.text!==undefined&&(!cleanText(l.text)||![18,24,32,40,56,72].includes(l.size)||l.points?.length!==2||(l.latex!==undefined&&!cleanText(l.latex))))throw Error(t('画板数据无效'))
     if(l.dash!==undefined&&(![1,2].includes(l.dash)||l.widths||l.text))throw Error(t('笔迹无效'))
     if(l.fill!==undefined&&(typeof l.fill!=='string'||!/^#[a-f0-9]{6}$/.test(l.fill)||l.text||l.marker||l.widths))throw Error(t('笔迹无效'))
     if(l.rx!==undefined&&(![12,24].includes(l.rx)||l.text||l.marker||l.widths))throw Error(t('笔迹无效'))
+    if(l.locked!==undefined&&typeof l.locked!=='boolean')throw Error(t('笔迹无效'))
     if(typeof l.color!=='string'||!/^#[a-f0-9]{6}$/.test(l.color)||!Number.isInteger(l.width)||l.width<1||l.width>64||
       !Array.isArray(l.points)||!l.points.length||!l.points.every(validPoint)||
       (l.widths!==undefined&&(!Array.isArray(l.widths)||l.widths.length!==l.points.length||l.widths.some(w=>!Number.isInteger(w)||w<1||w>32))))throw Error(t('笔迹无效'))
@@ -30,7 +31,7 @@ function localPeerInfo(p){
   const Platform=require('obsidian').Platform
   const tablet=p?.inputTablet??!!Platform?.isMobile
   const name=Platform?.isIosApp?'iPad':Platform?.isAndroidApp?'Android':Platform?.isMacOS?'Mac':Platform?.isWin?'Windows':tablet?'Tablet':'Desktop'
-  return {name,tablet,version:String(p?.manifest?.version||'0.30.0').replace(/[^\x20-\x7e]/g,'').slice(0,24),decimal:true,byeForget:true,styleV1:true}
+  return {name,tablet,version:String(p?.manifest?.version||'0.30.0').replace(/[^\x20-\x7e]/g,'').slice(0,24),decimal:true,byeForget:true,styleV1:true,mathAiSync:true}
 }
 const peerLabel=(s,label=tr)=>{
   const raw=s?.peerInfo?.name||(s?.sender?'Mac':'iPad')
@@ -53,12 +54,12 @@ function localDevice(p){
     if(!raw)return
     const v=JSON.parse(raw)
     if(isSecret(v?.key)&&typeof v.sender==='boolean')return v
-  }catch{new Notice(tr('读取设备配对失败，请保留本机数据','Could not read the pairing. Keep local data intact.'))}
+  }catch{new Notice(settingsLocale(p).tr('读取设备配对失败，请保留本机数据','Could not read the pairing. Keep local data intact.'))}
 }
 function remember(p,device){
   p.device=device
   try{p.app.saveLocalStorage(deviceKey,JSON.stringify(device||null))}
-  catch{new Notice(tr('无法保存设备，请重新配对','Device could not be saved. Pair again next time.'))}
+  catch{new Notice(settingsLocale(p).tr('无法保存设备，请重新配对','Device could not be saved. Pair again next time.'))}
   p.refreshSession?.()
   p.updateStatusBar?.()
 }
@@ -80,7 +81,7 @@ function loadOwner(app){
     const {origin,secret}=JSON.parse(raw)
     if(workerOrigin(origin)&&isSecret(secret))return {origin,secret}
   }catch{ /* Report malformed or unavailable settings without exposing secrets. */ }
-  new Notice(tr('无法读取私有中继配置，请检查连接选项','Check the private relay in Connection options'))
+  new Notice(settingsLocale({app}).tr('无法读取私有中继配置，请检查连接选项','Check the private relay in Connection options'))
 }
 async function readRelayFiles(files,fallback){
   const config=files.find(f=>f.name==='signal.json')
@@ -124,9 +125,10 @@ class DeviceLink {
   }
   progress(format){
     if(this.closed)return
+    const label=settingsLocale(this.plugin).tr
     this.statusFor=format
-    this.status=format(tr)
-    if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=format(settingsLocale(this.plugin).tr)
+    this.status=format(label)
+    if(this.plugin.qrStatus)this.plugin.qrStatus.textContent=this.status
     this.plugin.refreshSession?.()
     this.plugin.updateStatusBar?.()
   }
@@ -195,14 +197,14 @@ class DeviceLink {
         p.reconnect=window.setTimeout(()=>connectDevice(p,p.device),30000)
         return
       }
-      new Notice(tr('设备暂未上线，请稍后点「连接」','Device unavailable. Tap Connect to try again.'))
+      new Notice(settingsLocale(p).tr('设备暂未上线，请稍后点「连接」','Device unavailable. Tap Connect to try again.'))
       return
     }
     if(this.until&&Date.now()>this.deadline){
       this.close()
       p.session?.stop()
       p.qr?.close()
-      new Notice(tr('配对超时，请重新扫码','Pairing expired. Scan again.'))
+      new Notice(settingsLocale(p).tr('配对超时，请重新扫码','Pairing expired. Scan again.'))
       return
     }
     try{
@@ -295,10 +297,11 @@ class DeviceLink {
 }
 function connectDevice(p,device,until=0){
   if(!p.options.live||p.session||p.link||!device||retiredPair(device))return
-  if(!window.crypto?.subtle||typeof RTCPeerConnection==='undefined')return new Notice(tr('当前环境无法使用设备连接','Device connections unavailable'))
+  const {tr:label}=settingsLocale(p)
+  if(!window.crypto?.subtle||typeof RTCPeerConnection==='undefined')return new Notice(label('当前环境无法使用设备连接','Device connections unavailable'))
   window.clearTimeout(p.reconnect)
-  if(device.cloud&&!device.sender&&p.owner?.origin!==device.cloud)return new Notice(tr('未找到 Mac 信令配置，请检查服务设置','Missing desktop relay configuration'))
-  if(device.lan!==undefined&&(!validLan(device.lan)||device.cloud))return new Notice(tr('无效的局域网配对，请重新扫码','Invalid LAN pairing. Scan again.'))
+  if(device.cloud&&!device.sender&&p.owner?.origin!==device.cloud)return new Notice(label('未找到 Mac 信令配置，请检查服务设置','Missing desktop relay configuration'))
+  if(device.lan!==undefined&&(!validLan(device.lan)||device.cloud))return new Notice(label('无效的局域网配对，请重新扫码','Invalid LAN pairing. Scan again.'))
   p.offline=false
   p.link=new DeviceLink(p,device,until)
   p.refreshSession?.()
@@ -307,7 +310,7 @@ function connectDevice(p,device,until=0){
 }
 function disconnect(p,forget=false){
   if(forget&&[...p.boards.values()].some(b=>b.outbox.length||b.pending.length||b.localDraft||b.writing)){
-    new Notice(tr('请先提交草稿并等待保存确认，再移除配对','Submit drafts and wait for save confirmation before forgetting this device'))
+    new Notice(settingsLocale(p).tr('请先提交草稿并等待保存确认，再移除配对','Submit drafts and wait for save confirmation before forgetting this device'))
     return
   }
   p.offline=true
@@ -415,6 +418,47 @@ function drawQR(canvas,url){
   c.fillStyle='#000'
   for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(qr.isDark(i,j))c.fillRect((j+4)*7,(i+4)*7,7,7)
 }
+function receiveMathAiConfig(session,packet,doc=currentDoc()){
+  const p=session.plugin,{tr:label,t}=settingsLocale(p)
+  if(p.mathAiDialog){p.mathAiDialog.replaced=true;p.mathAiDialog.close()}
+  const d=p.mathAiDialog=doc.body.createEl('dialog',{cls:'ii-dialog ii-pair ii-math-sync-dialog'})
+  const ack=status=>{
+    if(!session.closed&&session.channel?.readyState==='open')try{session.channel.send('mathai-ack:'+status)}catch{ /* Peer may have disconnected. */ }
+  }
+  let handled=false
+  d.onclose=()=>{
+    d.remove()
+    if(p.mathAiDialog===d)p.mathAiDialog=null
+    if(!handled&&!d.replaced)ack('declined')
+  }
+  const peer=peerLabel(session,label)
+  d.createEl('h3').textContent=label('接收 LaTeX 识别配置？','Save LaTeX recognition settings?')
+  d.createEl('p').textContent=label(peer+' 发来外接 AI 配置：','Received AI settings from '+peer+': ')+
+    describeMathAiConfig(packet.cfg)+' · '+(packet.key?label('含密钥','includes key'):label('无密钥','no key'))
+  d.createEl('small').textContent=label('仅保存在本机（不写入仓库文件），确认后将替换本机现有的手写识别配置。','Saved on this device only (never written to vault files). Confirming replaces any existing local recognition settings.')
+  if(isLocalMathEndpoint(packet.cfg)){
+    d.createEl('small').textContent=label('注意：该地址指向 localhost，通常仅在发送端电脑本机可访问。','Note: this URL points to localhost and usually only works on the sending computer.')
+  }
+  const yes=d.createEl('button',{cls:'mod-cta'})
+  yes.textContent=label('保存到本机','Save on this device')
+  yes.onclick=()=>{
+    handled=true
+    try{
+      saveMathAiConfig(p,packet.cfg,packet.key)
+      p.refreshMathAi?.()
+      new Notice(label('已保存来自 '+peer+' 的 LaTeX 识别配置','Saved LaTeX recognition settings from '+peer))
+      ack('saved')
+    }catch{
+      new Notice(label('保存失败，请检查本机 Obsidian 密钥存储','Save failed. Check Obsidian secret storage on this device.'))
+      ack('failed')
+    }
+    d.close()
+  }
+  const cancel=d.createEl('button')
+  cancel.textContent=t('取消')
+  cancel.onclick=()=>d.close()
+  d.showModal()
+}
 
 const validId=id=>typeof id==='string'&&/^[a-f0-9]{24}$/.test(id)
 function validateEdit(edit){
@@ -503,7 +547,7 @@ class Mirror {
     }
     for(const b of this.plugin.boards.values())this.watch(b)
     this.refresh()
-    if(this.link)new Notice(tr('设备已连接','Devices connected'))
+    if(this.link)new Notice(settingsLocale(this.plugin).tr('设备已连接','Devices connected'))
   }
   control(data){
     if(data==='bye'||data==='bye:forget'){
@@ -515,7 +559,7 @@ class Mirror {
       p.resumeCompanion=null
       p.companion?.close()
       p.link?.close()
-      this.stop(forget?tr('对端已移除配对','Peer removed pairing'):tr('对端已断开连接','Peer disconnected'))
+      this.stop(forget?settingsLocale(p).tr('对端已移除配对','Peer removed pairing'):settingsLocale(p).tr('对端已断开连接','Peer disconnected'))
       if(forget)remember(p,null)
       p.updateStatusBar?.()
       return true
@@ -586,7 +630,43 @@ class Mirror {
       if(this.companion)this.showBoard(target)
       return true
     }
+    if(data.startsWith('mathai:')){
+      try{
+        const packet=validateMathAiPacket(JSON.parse(data.slice(7)))
+        receiveMathAiConfig(this,packet)
+      }catch{
+        try{this.channel.send('mathai-ack:failed')}catch{ /* Peer may have disconnected. */ }
+      }
+      return true
+    }
+    if(data.startsWith('mathai-ack:')){
+      const {tr:label}=settingsLocale(this.plugin),status=data.slice(11),peer=peerLabel(this,label)
+      if(status==='saved')new Notice(label(peer+' 已保存 LaTeX 识别配置',peer+' saved LaTeX recognition settings'))
+      else if(status==='declined')new Notice(label(peer+' 已取消保存配置',peer+' declined the recognition settings'))
+      else if(status==='failed')new Notice(label(peer+' 保存失败，请检查对方设备的 Obsidian 密钥存储',peer+' could not save settings. Check secret storage on that device.'))
+      return true
+    }
     return false
+  }
+  pushMathAiConfig(cfg){
+    const {tr:label}=settingsLocale(this.plugin)
+    if(!this.paired||!this.live||this.closed||this.channel?.readyState!=='open'){
+      new Notice(label('请先连接已配对设备','Connect a paired device first'))
+      return false
+    }
+    if(!this.peerInfo?.mathAiSync){
+      new Notice(label('对端设备需要升级至 0.48.0 或更高版本才能接收配置','Update the other device to 0.48.0 or later to receive recognition settings'))
+      return false
+    }
+    const packet=validateMathAiPacket(cfg)
+    try{
+      this.channel.send('mathai:'+JSON.stringify({...packet.cfg,key:packet.key}))
+      new Notice(label('已发送到 '+peerLabel(this,label)+'，请在对方设备确认保存','Sent to '+peerLabel(this,label)+'. Confirm on that device to save.'))
+      return true
+    }catch{
+      new Notice(label('发送配置失败，请重试','Could not send settings. Try again.'))
+      return false
+    }
   }
   async initializeNew(b,peer){
     // Only bootstrap a newly inserted, empty SVG. Never replace an existing file.
@@ -611,7 +691,7 @@ class Mirror {
     title.textContent=tr('已连接 · 请在 Mac 选择画板','Connected · Select a board on Mac')
     const exit=bar.createEl('button')
     exit.textContent=tr('退出伴随','Exit companion')
-    exit.onclick=()=>d.close()
+    exit.onclick=()=>{if(!this.pad||this.pad.board.submit())d.close()}
     this.host=d.createDiv({cls:'ii-host'})
     this.bindCompanion(d)
     d.showModal()
@@ -619,6 +699,10 @@ class Mirror {
     this.channel.send('follow:on')
   }
   bindCompanion(d){
+    d.oncancel=e=>{
+      if(this.pad?.textDialog?.open||this.pad?.active){e.preventDefault();return}
+      if(this.pad&&!this.pad.board.submit())e.preventDefault()
+    }
     d.onclose=()=>{
       window.clearTimeout(this.switchTimer)
       this.companion=null
@@ -723,7 +807,7 @@ class Mirror {
     if(type!==(this.sender?'answer':'offer')||typeof sdp!=='string'||!sdp.includes('m=application ')||/^m=(audio|video) /m.test(sdp))throw Error(t('连接信息不匹配'))
     if(peer&&typeof peer==='object'){
       const clean=s=>typeof s==='string'?s.replace(/[^\w .+-]/g,'').slice(0,24):''
-      this.peerInfo={name:clean(peer.name),tablet:!!peer.tablet,version:clean(peer.version),decimal:peer.decimal===true,byeForget:peer.byeForget===true}
+      this.peerInfo={name:clean(peer.name),tablet:!!peer.tablet,version:clean(peer.version),decimal:peer.decimal===true,byeForget:peer.byeForget===true,mathAiSync:peer.mathAiSync===true}
     }
     await this.pc.setRemoteDescription({type,sdp})
   }
@@ -787,6 +871,7 @@ class BoardStream {
         if(!b.applied.has(delta.op)){
           delta.stream=this.subscription
           b.applied.add(delta.op)
+          if(b.applied.size>2048)b.applied.delete(b.applied.values().next().value)
           b.change(delta,false,!!this.subscription&&!delta.remove.length)
         }else this.publish()
       }else this.paintDraft(b)

@@ -16,6 +16,19 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     page.setDefaultTimeout(4500)
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))
+    // Simulate Obsidian's real desktop + mobile (iPadOS) default button stylesheets BEFORE loading Sketchleaf styles.css,
+    // catching specificity leaks (e.g. .is-mobile button:not(.clickable-icon) overriding hidden controls or painting boxes).
+    await page.addStyleTag({content:`
+      button {
+        display: inline-flex; align-items: center; justify-content: center;
+        background-color: #f3f5f8; box-shadow: 0 1px 2px rgba(0,0,0,0.12); border-radius: 5px;
+      }
+      body.is-mobile button:not(.clickable-icon) {
+        display: inline-flex; align-items: center; justify-content: center;
+        min-height: 40px; padding: 6px 14px;
+        background-color: #eceff4; box-shadow: 0 1px 3px rgba(0,0,0,0.18); border-radius: 8px;
+      }
+    `})
     await page.addStyleTag({path:asset('styles.css')})
     const cssText=fs.readFileSync(asset('styles.css'),'utf8')
     assert.equal(/(column-gap|display:\s*contents|!important|:has\()/.test(cssText),false,'styles.css must stay free of community CSS lint warnings')
@@ -48,11 +61,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       window.module={}
       window.require=()=>({
         Setting:class{
-          constructor(parent){this.settingEl=parent.createDiv();this.name=this.settingEl.createEl('span');this.desc=this.settingEl.createEl('small')}
+          constructor(parent){this.settingEl=parent.createDiv();this.name=this.settingEl.createEl('span');this.desc=this.settingEl.createEl('small');this.controlEl=this.settingEl.createDiv({cls:'setting-item-control'})}
           setName(value){this.name.textContent=value;return this}
           setDesc(value){this.desc.textContent=value;return this}
           setHeading(){return this}
-          addButton(fn){const buttonEl=this.settingEl.createEl('button');fn({buttonEl,setButtonText(t){buttonEl.textContent=t;return this},onClick(f){buttonEl.onclick=f;return this}});return this}
+          addButton(fn){const buttonEl=this.controlEl.createEl('button');fn({buttonEl,setButtonText(t){buttonEl.textContent=t;return this},setCta(){buttonEl.classList.add('mod-cta');return this},setDisabled(v){buttonEl.disabled=!!v;return this},onClick(f){buttonEl.onclick=f;return this}});return this}
           addToggle(fn){fn({setValue(){return this},onChange(){return this},addOption(){return this}});return this}
           addDropdown(fn){
             const row=this.settingEl
@@ -61,7 +74,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
             return this
           }
           addText(fn){
-            const inputEl=this.settingEl.createEl('input')
+            const inputEl=this.controlEl.createEl('input')
             fn({inputEl,setPlaceholder(v){inputEl.placeholder=v;return this},setValue(v){inputEl.value=v;return this},getValue(){return inputEl.value}})
             return this
           }
@@ -79,7 +92,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
           registerMarkdownCodeBlockProcessor(k,p){if(k==="sketchleaf")this.processor=p;else this.legacy=p}
         },
         MarkdownRenderChild:class{constructor(el){this.containerEl=el}load(){this.onload()}unload(){this.onunload()}},
-        TFile,setIcon(){},Notice:class{constructor(s){if(s.startsWith("恢复副本已保存到仓库根目录"))return;if(!s.includes("自检通过")&&!["已退出实时预览，显示本机 SVG","连接已断开","设备已连接","连接已结束","对端已断开连接","对端已移除配对","当前环境不支持直接写入图片剪贴板，已改为下载 PNG"].includes(s))throw Error(s)}}
+        TFile,setIcon(){},Notice:class{constructor(s){if(window.__notices){window.__notices.push(s);return}if(s.startsWith("恢复副本已保存到仓库根目录"))return;if(!s.includes("自检通过")&&!["已退出实时预览，显示本机 SVG","连接已断开","设备已连接","连接已结束","对端已断开连接","对端已移除配对","当前环境不支持直接写入图片剪贴板，已改为下载 PNG"].includes(s))throw Error(s)}}
       })
     })
     await page.addScriptTag({content:fs.readFileSync(asset('main.js'),'utf8')})
@@ -167,6 +180,15 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       const before=writes
       recovered.plugin.options={live:true}
       recovered.plugin.device={queueId:uid()}
+      const temp=stroke()
+      recovered.edit({remove:[],add:[temp]})
+      if(!recovered.localDraft)throw Error('draft should exist')
+      recovered.edit({remove:[temp],add:[]},false)
+      if(recovered.localDraft||storage.get(recovered.draftKey))throw Error('undo new draft stroke left dirty draft')
+      const origOrder=recovered.lines.map(l=>l.id).join(',')
+      recovered.edit({remove:[other],add:[]})
+      recovered.edit({remove:[],add:[other]},false)
+      if(recovered.localDraft||recovered.lines.map(l=>l.id).join(',')!==origOrder)throw Error('undo deleted stroke altered draft or z-order')
       const local=stroke()
       recovered.edit({remove:[other],add:[local]})
       const reopened=await open()
@@ -180,6 +202,8 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     })
     await page.evaluate(async()=>{
       const line={id:uid(),color:colors[0],width:2,points:[[2,3],[3,4]]}
+      const decText={id:uid(),text:'A',color:colors[0],size:24,width:1,points:[[10.5,20.5],[40.5,52.5]]}
+      if(decode(encode([decText]))[0].points[0][0]!==10.5)throw Error('decimal text data-box round-trip')
       const reject=fn=>{try{fn()}catch{return}throw Error('invalid frame or relay accepted')}
       for(const lines of [[line,line],[{...line,id:'bad'}],[{...line,link:'untrusted'}]]){
         reject(()=>parseFrame({height:640,lines}))
@@ -216,13 +240,44 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       const el=plugin.tab.containerEl=document.body.createDiv()
       el.empty=()=>el.replaceChildren()
       plugin.tab.display()
-      const visible=()=>Array.from(el.querySelectorAll('button')).filter(b=>b.offsetWidth&&!b.closest('details:not([open])')).map(b=>b.textContent).join()
-      const host=el.querySelector('.ii-settings-host')
-      const row=plugin.tab.getSettingDefinitions().at(-1).items.at(-1)
-      const cleanup=row.render({settingEl:host})
-      row.render({settingEl:host})
+      const aiSettings=el.querySelector('.ii-math-settings')
+      if(!aiSettings||aiSettings.closest('.ii-device-settings')||!el.querySelector('.ii-settings-overview'))throw Error('AI settings card or overview banner missing')
+      const aiInputs=aiSettings.querySelectorAll('input')
+      if(aiInputs.length!==1||aiInputs[0].type!=='password')throw Error('AI settings should only ask for API Key without duplicate URL/model inputs')
+      const dropRows=[...aiSettings.querySelectorAll('.ii-ai-form > div')].filter(d=>d.choices)
+      if(dropRows.length!==2||Object.keys(dropRows[0].choices).join()!=='gemini,qwen,openai')throw Error('AI provider dropdown should offer Gemini, Qwen, and OpenAI')
+      dropRows[0].choose('qwen')
+      const qwenRows=[...aiSettings.querySelectorAll('.ii-ai-form > div')].filter(d=>d.choices)
+      if(!qwenRows[1].choices['qwen3.5-flash']||!aiSettings.innerText.includes('dashscope.aliyuncs.com'))throw Error('Qwen provider auto-switch failed')
+      dropRows[0].choose('openai')
+      const oaiRows=[...aiSettings.querySelectorAll('.ii-ai-form > div')].filter(d=>d.choices)
+      if(!oaiRows[1].choices['gpt-5.4-nano']||!aiSettings.innerText.includes('api.openai.com'))throw Error('OpenAI provider auto-switch failed')
+      // Saving API key shows unmistakable filled placeholder + badge without leaking secret.
+      const storeMap=new Map(),secMap=new Map()
+      const origLoadLS=plugin.app.loadLocalStorage,origSaveLS=plugin.app.saveLocalStorage,origSec=plugin.app.secretStorage
+      plugin.app.loadLocalStorage=k=>storeMap.get(k)
+      plugin.app.saveLocalStorage=(k,v)=>storeMap.set(k,v)
+      plugin.app.secretStorage={getSecret:k=>secMap.get(k),setSecret:(k,v)=>secMap.set(k,v)}
+      window.__notices=[]
+      try{
+        oaiRows[0].choose('gemini')
+        const gemInput=aiSettings.querySelector('input[type="password"]')
+        gemInput.value='AIza-test-secret-123'
+        aiSettings.querySelector('button.mod-cta').click()
+        const savedInput=aiSettings.querySelector('input[type="password"]')
+        if(!savedInput.classList.contains('ii-key-saved')||!savedInput.placeholder.includes('••')||!aiSettings.querySelector('.ii-key-badge')||savedInput.value)throw Error('saved API key filled placeholder missing')
+        if(loadMathAiConfig(plugin)?.url!=='https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')throw Error('auto endpoint not persisted')
+      }finally{
+        plugin.app.loadLocalStorage=origLoadLS;plugin.app.saveLocalStorage=origSaveLS;plugin.app.secretStorage=origSec
+        delete window.__notices
+      }
+      const devHost=el.querySelector('.ii-device-settings').parentElement
+      const visible=()=>Array.from(el.querySelectorAll('.ii-device-settings button')).filter(b=>b.offsetWidth&&!b.closest('details:not([open])')).map(b=>b.textContent).join()
+      const row=plugin.tab.getSettingDefinitions().find(g=>g.heading==='跨设备').items.at(-1)
+      const cleanup=row.render({settingEl:devHost})
+      row.render({settingEl:devHost})
       cleanup()
-      if(host.querySelectorAll('.ii-device-settings').length!==1||!plugin.refreshSession)throw Error('duplicate device settings or stale cleanup')
+      if(devHost.querySelectorAll('.ii-device-settings').length!==1||!plugin.refreshSession)throw Error('duplicate device settings or stale cleanup')
       if(visible()!=='显示二维码'||el.innerText.includes('伴随模式'))throw Error('unpaired UI '+visible())
       plugin.device={sender:false,auto:true,lan:'192.168.1.2:50123'}
       plugin.refreshSession()
@@ -249,7 +304,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       const selector=[...root.querySelectorAll('span')].find(x=>x.textContent==='新配对方式').parentElement
       const checkRelay=expected=>{
         if(root.querySelectorAll('.ii-relay-fields').length!==Number(expected)||
-          !!root.querySelector('input[type=password]')!==expected||root.textContent.includes('导入旧配置')!==expected)throw Error('Worker field visibility')
+          !!root.querySelector('.ii-device-settings input[type=password]')!==expected||root.textContent.includes('导入旧配置')!==expected)throw Error('Worker field visibility')
       }
       checkRelay(false)
       selector.choose('worker')
@@ -279,10 +334,15 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       prefs.delete(deviceKey)
       desktop.device={key:randomSecret(),sender:false,lan:'192.168.1.2:50123'}
       const link=desktop.link=new DeviceLink(desktop,desktop.device)
+      desktop.statusBarEl=document.body.createDiv()
+      desktop.updateStatusBar()
       setting('设置语言').choose('en')
       if(setting('Settings language')?.selected!=='en'||!root.textContent.includes('Reconnecting')||
         !root.textContent.includes('Run checks')||setting('Paper')?.choices[0]!=='Dots'||
-        setting('Pen color')?.choices[0]!=='Black'||setting('Stroke width')?.choices[4]!=='Medium')throw Error('English settings')
+        setting('Pen color')?.choices[0]!=='Black'||setting('Stroke width')?.choices[4]!=='Medium'||
+        !desktop.statusBarEl.textContent.includes('Connecting')||!desktop.statusBarEl.title.includes('Reconnecting'))throw Error('English settings')
+      desktop.statusBarEl.remove()
+      desktop.statusBarEl=null
       desktop.tab.display()
       if(desktop.link!==link||!setting('Settings language')||prefs.get(settingsLanguageKey)!=='en')throw Error('language persistence')
       link.close()
@@ -424,11 +484,11 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       }
     })
     console.log('PASS scoped native edit control, grab/dark CSS, clipboard isolation & fallback')
-    const count=()=>page.evaluate(()=>file.data.split('<polyline').length-1)
+    const count=()=>page.evaluate(()=>(file.data.match(/<(?:polyline|rect|ellipse) id="s/g)||[]).length)
     const click=name=>page.getByRole('button',{name,exact:true}).click()
     const cdp=await page.context().newCDPSession(page)
     const signatures=[]
-    for(let i=0;i<12;i++){
+    for(let i=0;i<15;i++){
       await page.getByRole('button',{name:'切换纸张',exact:true}).tap()
       const [paper,label,coverage]=await page.evaluate(()=>{
         const data=view.ctx.getImageData(0,0,240,240).data
@@ -436,13 +496,13 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
         for(let k=3;k<data.length;k+=4)if(data[k])n++
         return [view.paper,view.paperBtn.textContent,n]
       })
-      assert.equal(paper,(i+1)%4)
-      assert.equal(label,['点阵','方格','横线','白纸'][paper])
-      if(i>=4)assert.equal(coverage,signatures[paper])
+      assert.equal(paper,(i+1)%5)
+      assert.equal(label,['点阵','方格','横线','白纸','康奈尔'][paper])
+      if(i>=5)assert.equal(coverage,signatures[paper])
       signatures[paper]=coverage
     }
-    assert.ok(signatures[1]>signatures[2]&&signatures[2]>signatures[0]&&signatures[0]>0&&signatures[3]===0)
-    console.log('PASS 12 paper taps',signatures)
+    assert.ok(signatures[1]>signatures[2]&&signatures[2]>signatures[0]&&signatures[0]>0&&signatures[3]===0&&signatures[4]>0)
+    console.log('PASS 15 paper taps (incl. Cornell)',signatures)
     const pen=async(x,y)=>{
       for(const type of ['mousePressed','mouseMoved','mouseReleased']){
         await cdp.send('Input.dispatchMouseEvent',{type,x,y,button:'left',buttons:type==='mouseReleased'?0:1,pointerType:'pen',clickCount:1})
@@ -564,6 +624,23 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       await page.waitForSelector('dialog.ii-dialog',{state:'detached'})
       assert.ok(await page.evaluate(()=>!view.editing&&!view.child&&view.board.views.size===1))
     }
+    await page.evaluate(()=>{
+      const p=view.board.plugin
+      const prevDevice=p.device,prevLive=p.options.live,prevOffline=p.offline
+      p.options.live=true
+      p.offline=false
+      p.device={queueId:uid()}
+      view.expand()
+      const s={id:uid(),color:colors[0],width:4,points:[[10,10],[50,50]]}
+      view.child.board.edit({remove:[],add:[s]})
+      if(!view.board.localDraft)throw Error('expanded draft missing')
+      view.child.root.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))
+      if(view.dialog||view.board.localDraft||!view.board.lines.some(l=>l.id===s.id))throw Error('expanded Escape did not submit draft')
+      view.board.change({remove:[s],add:[]},false)
+      p.device=prevDevice
+      p.options.live=prevLive
+      p.offline=prevOffline
+    })
     console.log('PASS repeated tablet expand, collapse and done by touch')
     await page.evaluate(()=>{
       const tap=(btn,id,kind='pen',cancel=false)=>{
@@ -1204,16 +1281,30 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       send2('pointermove',480,520)
       send2('pointerup',480,520)
       const styledOval=b2.lines.at(-1)
-      if(!encode([styledOval]).includes('<polyline id="s'+styledOval.id+'" fill="#d1fae5" fill-opacity="0.85"'))throw Error('filled oval SVG encoding failed')
+      const ovalSvg=encode([styledOval])
+      if(!ovalSvg.includes('<ellipse id="s'+styledOval.id+'"')||!ovalSvg.includes('fill="#d1fae5" fill-opacity="0.85"'))throw Error('native ellipse SVG encoding failed: '+ovalSvg)
+      const decodedOval=decode(ovalSvg)[0]
+      if(!isOvalShape(decodedOval)||decodedOval.fill!=='#d1fae5'||ports(decodedOval).length!==4)throw Error('native ellipse decode mismatch')
       p2.prefs.fill='';p2.prefs.rx=0
       p2.tools.get('select').click()
       p2.selected=new Set([styledRect.id]);p2.draw()
-      if(p2.selFill.hidden||p2.selRx.hidden||p2.selWidth.hidden)throw Error('selBar style controls hidden for rect')
-      p2.selFill.value='#fef3c7';p2.selFill.onchange()
-      p2.selRx.value='24';p2.selRx.onchange()
+      if(p2.selFillDots.hidden||p2.selRxPills.hidden||p2.selWidth.hidden)throw Error('selBar style controls hidden for rect')
+      p2.selFillDots.querySelector('button[data-fill="#fef3c7"]').click()
+      p2.selRxPills.querySelector('button[data-rx="24"]').click()
       p2.selWidth.value='8';p2.selWidth.onchange()
       const restyled=p2.selection()[0]
       if(restyled.fill!=='#fef3c7'||restyled.rx!==24||restyled.width!==8)throw Error('selBar restyle failed')
+      // v0.53.0: Clicking a quick-add '+' trigger spawns a linked sibling node inheriting fill/rx/color!
+      const qaTriggers=p2.quickAddTriggers(restyled)
+      const [,qrx,qry]=qaTriggers[1] // right '+' trigger
+      const beforeQaCount=b2.lines.length
+      send2('pointerdown',qrx,qry)
+      send2('pointerup',qrx,qry)
+      if(b2.lines.length!==beforeQaCount+2)throw Error('quick-add + click did not spawn linked node + arrow')
+      const spawnedNode=p2.selection()[0],spawnedEdge=b2.lines.at(-1)
+      if(spawnedNode.fill!=='#fef3c7'||spawnedNode.rx!==24||!spawnedEdge.link?.endsWith(spawnedNode.id+'3'))throw Error('quick-add node style or link mismatch')
+      p2.history(false)
+      p2.selected=new Set([restyled.id]);p2.draw()
       // Press Enter on selected shape -> opens inline label editor -> saves grouped embedded label.
       p2.canvas.focus()
       p2.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
@@ -1292,6 +1383,28 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       bgSel.value='transparent';bgSel.onchange()
       if(!p3.exportDialog.querySelector('.ii-export-preview').classList.contains('ii-checker'))throw Error('transparent export preview checker missing')
       p3.exportDialog.close()
+      // v0.53.0: Selection-only export crops tightly to selected object & context menu exposes Export selection.
+      p3.selected=new Set([b3.lines[0].id]);p3.draw()
+      const expAll=p3.renderExportCanvas({bg:'light',scale:1})
+      const expSel=p3.renderExportCanvas({bg:'light',scale:1,selectionOnly:true})
+      if(expSel.width>=expAll.width||expSel.height>=expAll.height)throw Error('selectionOnly export did not crop tighter than full board')
+      p3.exportBoard({selectionOnly:true})
+      const selCheck=[...p3.exportDialog.querySelectorAll('input[type="checkbox"]')].at(-1)
+      if(!selCheck?.checked||!p3.exportDialog.querySelector('.ii-export-meta').textContent.includes('1 个对象'))throw Error('selectionOnly export dialog state invalid')
+      p3.exportDialog.close()
+      // v0.53.0: Corner-handle resize of a LaTeX formula uses exact measureMath dimensions.
+      const mOrig=measureMath(p3.ctx,'\\frac{a+b}{c}',24)
+      const mathObj={id:uid(),latex:'\\frac{a+b}{c}',text:'(a+b)/c',size:24,width:1,color:colors[0],points:[[100,100],[100+mOrig.w,100+mOrig.h]]}
+      b3.edit({remove:[],add:[mathObj]})
+      p3.selected=new Set([mathObj.id]);p3.draw()
+      const r3=p3.canvas.getBoundingClientRect()
+      const send3=(type,wx,wy)=>p3.canvas['on'+type](new PointerEvent(type,{pointerId:33,pointerType:'mouse',button:0,buttons:type==='pointerup'?0:1,clientX:r3.left+(wx-p3.x)*p3.zoom*r3.width/p3.viewW,clientY:r3.top+(wy-p3.y)*p3.zoom*r3.height/p3.viewH}))
+      p3.canvas.setPointerCapture=()=>{}
+      send3('pointerdown',100+mOrig.w+10,100+mOrig.h+10)
+      send3('pointermove',100+mOrig.w*2+10,100+mOrig.h*2+10)
+      send3('pointerup',100+mOrig.w*2+10,100+mOrig.h*2+10)
+      const resizedMath=p3.selection()[0],mExact=measureMath(p3.ctx,resizedMath.latex,resizedMath.size)
+      if(resizedMath.size<=24||(resizedMath.points[1][0]-resizedMath.points[0][0])!==mExact.w||(resizedMath.points[1][1]-resizedMath.points[0][1])!==mExact.h)throw Error('formula resize did not use exact measureMath bounds')
       p3.done.click();p3.unload();host3.remove()
       // 8. Done exits desktop fullscreen and restores panel to host2 cleanly.
       p2.done.click()
@@ -1300,6 +1413,717 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       setInput(view.board.plugin,profileKey,prevMode)
     })
     console.log('PASS Phase 3 + v0.29–0.31 fullscreen, CS snapping, dark canvas, fills/rx, labels, Z-order, minimap and HD export')
+    await page.setViewportSize({width:1280,height:800})
+    await page.evaluate(async()=>{
+      const prevMode=profileName(view.board.plugin)
+      setInput(view.board.plugin,profileKey,'desktop')
+      const host=document.body.createDiv()
+      host.style.cssText='width:1200px;height:680px'
+      const b=new Board(view.board.plugin,uid())
+      b.ready=true;b.sync=()=>{b.pending=[];b.render()}
+      const p=new Panel(host,b)
+      p.load()
+      p.edit.click()
+      const rect=p.canvas.getBoundingClientRect()
+      const at=(wx,wy)=>({clientX:rect.left+(wx-p.x)*p.zoom*rect.width/p.viewW,clientY:rect.top+(wy-p.y)*p.zoom*rect.height/p.viewH})
+      const drag=(x1,y1,x2,y2,opts={})=>{
+        p.canvas.setPointerCapture=()=>{}
+        p.canvas.onpointerdown(new PointerEvent('pointerdown',{pointerId:31,pointerType:'mouse',button:0,buttons:1,...at(x1,y1),...opts}))
+        p.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:31,pointerType:'mouse',button:0,buttons:1,...at(x2,y2),...opts}))
+        p.canvas.onpointerup(new PointerEvent('pointerup',{pointerId:31,pointerType:'mouse',button:0,buttons:0,...at(x2,y2),...opts}))
+      }
+      // 1. Diamond shape via hotkey 'd', ports on 4 vertices, SVG round-trip.
+      p.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'d',bubbles:true,cancelable:true}))
+      if(p.prefs.mode!=='diamond')throw Error('D hotkey did not select diamond')
+      p.fillBtn.value='#dbeafe';p.fillBtn.onchange()
+      drag(120,160,260,280)
+      const dia=decode(encode(b.lines)).at(-1)
+      if(!isDiamondShape(dia)||ports(dia).length!==4||dia.fill!=='#dbeafe')throw Error('diamond shape invalid')
+      // 2. Sticky Note via hotkey 'n': click creates 200x160 rounded amber note + opens inline text editor automatically.
+      p.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'n',bubbles:true,cancelable:true}))
+      if(p.prefs.mode!=='note')throw Error('N hotkey did not select note')
+      p.fillBtn.value='';p.fillBtn.onchange()
+      drag(760,220,760,220)
+      if(!p.textDialog?.open)throw Error('sticky note did not auto-open inline editor')
+      p.textDialog.querySelector('textarea').value='Idea 1'
+      p.textDialog.querySelector('.mod-cta').click()
+      const noteItems=decode(encode(b.lines)).slice(-2)
+      if(!noteItems.some(l=>l.rx===12&&l.fill==='#fef3c7'&&l.color==='#d97706')||!noteItems.some(l=>l.text==='Idea 1'))throw Error('sticky note SVG round-trip failed')
+      // 3. Miro drag hover port to blank -> auto creates linked same-size diamond child node, atomic undo, and Alt-drag bypass.
+      p.tools.get('select').click()
+      const rightPort=ports(dia)[1]
+      p.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:31,pointerType:'mouse',...at(rightPort[0],rightPort[1])}))
+      if(!p.hoverPort||p.hoverPort.index!==1)throw Error('diamond hover port missing')
+      const beforeAuto=b.lines.length
+      drag(rightPort[0],rightPort[1],rightPort[0]+180,rightPort[1]+8)
+      if(b.lines.length!==beforeAuto+2)throw Error('port-to-blank did not create child node and connector')
+      const childNode=b.lines[beforeAuto],autoEdge=b.lines[beforeAuto+1]
+      if(!isDiamondShape(childNode)||!autoEdge.link?.startsWith(dia.id+'1:')||!autoEdge.link.endsWith(':'+childNode.id+'3'))throw Error('auto child node or link mismatch')
+      if(!p.selected.has(childNode.id))throw Error('auto child node not selected')
+      // Undo removes both node and connector atomically, redo restores them.
+      p.history(false)
+      if(b.lines.length!==beforeAuto)throw Error('undo auto child node not atomic')
+      p.history(true)
+      const edgeAfterRedo=b.lines.at(-1)
+      // Alt+drag from port creates only a free arrow (no auto child node).
+      const beforeAlt=b.lines.length
+      p.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:31,pointerType:'mouse',...at(rightPort[0],rightPort[1])}))
+      drag(rightPort[0],rightPort[1],rightPort[0]+140,rightPort[1]+140,{altKey:true})
+      if(b.lines.length!==beforeAlt+1||!routeInfo(b.lines.at(-1)))throw Error('Alt+drag port should draw arrow only')
+      // 4. Edge Labels: select connector, press Enter to add label, verify auto-follow on node move & route change.
+      p.selected=new Set([edgeAfterRedo.id])
+      p.draw()
+      p.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))
+      if(!p.textDialog?.open)throw Error('Enter on selected edge did not open edge label editor')
+      p.textDialog.querySelector('textarea').value='True'
+      p.textDialog.querySelector('.mod-cta').click()
+      const labeledLines=decode(encode(b.lines))
+      const edgeLbl=labeledLines.find(l=>l.text==='True')
+      const groupedEdge=labeledLines.find(l=>l.link&&groupKey(l)&&groupKey(l)===groupKey(edgeLbl))
+      if(!edgeLbl||!groupedEdge)throw Error('edge label not grouped with connector')
+      p.selected=new Set([groupedEdge.id])
+      if(!p.selectedRoute()||p.selectedRoute().line.id!==groupedEdge.id)throw Error('selectedRoute failed for labeled edge')
+      const lblBeforeX=edgeLbl.points[0][0]
+      // Changing route to arc keeps groupKey and re-centers label onto curve midpoint.
+      p.lineOption('route','arc')
+      const arcLbl=b.lines.find(l=>l.text==='True')
+      const arcEdge=b.lines.find(l=>l.link&&groupKey(l)===groupKey(arcLbl))
+      if(!arcEdge||routeInfo(arcEdge).route!=='arc'||Math.abs((arcLbl.points[0][1]+arcLbl.points[1][1])/2-routeInfo(arcEdge).mid[1])>4)throw Error('edge label did not follow arc reroute')
+      // Moving source diamond moves connector and re-centers edge label via follow().
+      p.selected=new Set([dia.id])
+      p.transform(60,40)
+      const movedLbl=b.lines.find(l=>l.text==='True')
+      if(movedLbl.points[0][0]===lblBeforeX)throw Error('edge label did not follow moved node')
+      // 5. Highlighter behind ink ordering + highlighter-only eraser + straightenHighlight.
+      const penStroke={id:uid(),color:colors[0],width:4,points:[[40,520],[240,520]]}
+      const hlStroke={id:uid(),color:markers[0],width:28,marker:true,points:[[40,520],[240,520]]}
+      b.change({remove:[],add:[penStroke,hlStroke]})
+      const ordered=p.orderedForPaint(b.lines)
+      if(ordered.findIndex(l=>l.id===hlStroke.id)>=ordered.findIndex(l=>l.id===penStroke.id))throw Error('highlighter not layered behind ink')
+      const wobblyHl=Array.from({length:12},(_,i)=>[100+i*20,300+(i%2?6:-6)])
+      const straightHl=straightenHighlight(wobblyHl)
+      if(straightHl.length!==2||straightHl[0][1]!==straightHl[1][1])throw Error('straightenHighlight failed')
+      setInput(view.board.plugin,eraserHlKey,'yes')
+      p.tools.get('erase').click()
+      drag(140,520,160,520)
+      if(b.lines.some(l=>l.id===hlStroke.id)||!b.lines.some(l=>l.id===penStroke.id))throw Error('highlighter-only stroke eraser failed')
+      setInput(view.board.plugin,eraserHlKey,'no')
+      p.done.click();p.unload();host.remove()
+      // 6. Full-screen Pad top-center quick slots capsule (colors, widths, and eraser HL-only switch).
+      setInput(view.board.plugin,profileKey,'tablet')
+      const padHost=document.body.createDiv()
+      const pb=new Board(view.board.plugin,uid())
+      pb.ready=true;pb.sync=()=>{pb.pending=[];pb.render()}
+      const pp=new Panel(padHost,pb)
+      pp.load()
+      pp.expand()
+      const pc=pp.child
+      pc.tools.get('pen').click()
+      if(pc.padSlots.hidden||pc.slotStyle.hidden||!pc.slotEraser.hidden)throw Error('Pad quick style slots missing')
+      pc.slotSwatches[2].click()
+      pc.slotWidths[2].click()
+      if(pc.prefs.ink!==2||pc.prefs.width!==8||!pc.padPopover.hidden)throw Error('Pad quick slots did not set ink/width directly')
+      pc.tools.get('erase').click()
+      if(pc.padSlots.hidden||pc.slotEraser.hidden||!pc.slotStyle.hidden)throw Error('Pad quick eraser slots missing')
+      pc.slotHlOnly.click()
+      if(!eraserHlOnly(view.board.plugin))throw Error('Pad quick HL-only toggle failed')
+      pc.slotHlOnly.click()
+      pp.collapse();pp.unload();padHost.remove()
+      // 7. v0.45.1: All 10 IT learning templates round-trip cleanly and category tabs filter cards.
+      setInput(view.board.plugin,profileKey,'desktop')
+      const tplHost=document.body.createDiv()
+      const tb=new Board(view.board.plugin,uid())
+      tb.ready=true;tb.sync=()=>{tb.pending=[];tb.render()}
+      const tp=new Panel(tplHost,tb)
+      tp.load();tp.edit.click()
+      const cat=templateCatalog()
+      if(cat.length!==14)throw Error('expected 14 templates, got '+cat.length)
+      for(const item of cat){
+        const lines=diagram(item.id,tp.ctx)
+        const svg=encode(lines)
+        const back=decode(svg)
+        if(back.length!==lines.length)throw Error('template round-trip failed: '+item.id)
+        if(item.id==='tree'&&!svg.includes('<ellipse '))throw Error('tree nodes should use native SVG ellipse')
+      }
+      tp.library()
+      const tabs=[...tp.libraryDialog.querySelectorAll('.ii-lib-tabs button')]
+      const cards=[...tp.libraryDialog.querySelectorAll('.ii-cards button')]
+      const search=tp.libraryDialog.querySelector('.ii-lib-search')
+      if(tabs.length!==4||cards.length!==14||!search)throw Error('template library tabs/cards/search mismatch')
+      tabs[1].click()
+      if(cards.filter(c=>!c.hidden).length!==6)throw Error('DS template filter count mismatch')
+      tabs[2].click()
+      if(cards.filter(c=>!c.hidden).length!==5)throw Error('Systems template filter count mismatch')
+      tabs[3].click()
+      if(cards.filter(c=>!c.hidden).length!==3)throw Error('Notes template filter count mismatch')
+      tabs[0].click()
+      if(cards.filter(c=>!c.hidden).length!==14)throw Error('All template filter count mismatch')
+      search.value='cornell';search.oninput()
+      if(cards.filter(c=>!c.hidden).length!==1)throw Error('template live search failed')
+      search.value='zzznomatch';search.oninput()
+      if(cards.filter(c=>!c.hidden).length!==0||tp.libraryDialog.querySelector('.ii-lib-empty').hidden)throw Error('template empty search state failed')
+      search.value='';search.oninput()
+      tp.libraryDialog.close()
+      tp.done.click();tp.unload();tplHost.remove()
+      // 8. v0.46.0: Object lock/unlock, crossing marquee, zoom hotkeys, dblclick blank text, desktop context menu, Pad pen style, smart lasso & view nav pill.
+      const h46=document.body.createDiv()
+      h46.style.cssText='width:1200px;height:680px'
+      const b46=new Board(view.board.plugin,uid())
+      b46.ready=true;b46.sync=()=>{b46.pending=[];b46.render()}
+      const p46=new Panel(h46,b46)
+      p46.load();p46.edit.click()
+      const r46=p46.canvas.getBoundingClientRect()
+      const pt46=(wx,wy)=>({clientX:r46.left+(wx-p46.x)*p46.zoom*r46.width/p46.viewW,clientY:r46.top+(wy-p46.y)*p46.zoom*r46.height/p46.viewH})
+      const drag46=(x1,y1,x2,y2,opts={})=>{
+        p46.canvas.setPointerCapture=()=>{}
+        p46.canvas.onpointerdown(new PointerEvent('pointerdown',{pointerId:46,pointerType:'mouse',button:0,buttons:1,...pt46(x1,y1),...opts}))
+        p46.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:46,pointerType:'mouse',button:0,buttons:1,...pt46(x2,y2),...opts}))
+        p46.canvas.onpointerup(new PointerEvent('pointerup',{pointerId:46,pointerType:'mouse',button:0,buttons:0,...pt46(x2,y2),...opts}))
+      }
+      // Draw a rect, test left-to-right partial marquee misses it, right-to-left crossing marquee selects it.
+      p46.tools.get('rect').click()
+      drag46(200,200,400,340)
+      const rectObj=b46.lines[0]
+      p46.tools.get('select').click()
+      drag46(160,160,260,240)
+      if(p46.selected.size!==0)throw Error('left-to-right partial marquee should not select')
+      drag46(260,160,160,240)
+      if(!p46.selected.has(rectObj.id))throw Error('right-to-left crossing marquee should select touched rect')
+      // Lock via Shift+Cmd+L, verify SVG data-lock round-trip, move/delete/erase blocked, duplicate unlocked, selBar shows unlock only.
+      p46.canvas.focus()
+      p46.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'L',shiftKey:true,metaKey:true,bubbles:true,cancelable:true}))
+      const lockedObj=decode(encode(b46.lines))[0]
+      if(!lockedObj.locked||!encode(b46.lines).includes('data-lock="1"'))throw Error('object lock SVG round-trip failed')
+      p46.draw()
+      if(p46.selBar.hidden||!p46.selDelete.hidden||p46.selLock.getAttribute('aria-pressed')!=='true')throw Error('locked selBar state invalid')
+      const origX=lockedObj.points[0][0]
+      p46.transform(50,0)
+      if(b46.lines[0].points[0][0]!==origX)throw Error('locked object should not move')
+      p46.transform(0,0,false,true)
+      if(b46.lines.length!==1)throw Error('locked object should not delete')
+      p46.tools.get('erase').click()
+      drag46(200,200,400,200)
+      if(b46.lines.length!==1)throw Error('locked object should not erase')
+      p46.tools.get('select').click()
+      p46.selected=new Set([b46.lines[0].id])
+      p46.transform(30,30,true)
+      if(b46.lines.length!==2||b46.lines[1].locked)throw Error('duplicate of locked object should be unlocked')
+      // Unlock via selBar lock button.
+      p46.selected=new Set([b46.lines[0].id]);p46.draw()
+      p46.selLock.click()
+      if(b46.lines.some(l=>l.locked))throw Error('selLock unlock failed')
+      // Desktop zoom hotkeys: Cmd+=, Cmd+-, Cmd+0, Cmd+1.
+      p46.canvas.focus()
+      p46.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'=',metaKey:true,bubbles:true,cancelable:true}))
+      if(p46.zoom<=1)throw Error('Cmd+= zoom in failed')
+      p46.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true,cancelable:true}))
+      if(Math.abs(p46.zoom-1)>.01)throw Error('Cmd+0 reset 100% failed')
+      p46.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'1',metaKey:true,bubbles:true,cancelable:true}))
+      if(p46.zoom<=1.05)throw Error('Cmd+1 fit all failed')
+      p46.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'0',metaKey:true,bubbles:true,cancelable:true}))
+      // Double-click blank canvas opens inline text box.
+      const blankPt=pt46(850,480)
+      p46.canvas.ondblclick(new MouseEvent('dblclick',{...blankPt,bubbles:true,cancelable:true}))
+      if(!p46.textDialog?.open)throw Error('double-click blank did not open text editor')
+      p46.textDialog.querySelector('textarea').value='Quick Note'
+      p46.textDialog.querySelector('.mod-cta').click()
+      if(!b46.lines.some(l=>l.text==='Quick Note'))throw Error('double-click blank text save failed')
+      // Desktop right-click context menu on blank canvas -> New sticky note; on object -> Lock.
+      const emptyPt=pt46(1020,560)
+      p46.showContextMenu(emptyPt.clientX,emptyPt.clientY)
+      if(!p46.ctxMenu||!p46.ctxMenu.textContent.includes('新建便签'))throw Error('blank context menu missing sticky note')
+      p46.closeContextMenu()
+      const objPt=pt46(210,200)
+      p46.showContextMenu(objPt.clientX,objPt.clientY)
+      if(!p46.ctxMenu||!p46.ctxMenu.textContent.includes('锁定对象'))throw Error('object context menu missing lock')
+      ;[...p46.ctxMenu.querySelectorAll('button')].find(b=>b.textContent.includes('锁定对象')).click()
+      if(!b46.lines.some(l=>l.locked))throw Error('context menu lock action failed')
+      p46.done.click();p46.unload();h46.remove()
+      // Pad fountain vs ballpoint style, 75% smart lasso, and bottom-right view nav pill.
+      setInput(view.board.plugin,profileKey,'tablet')
+      const ph46=document.body.createDiv()
+      const pb46=new Board(view.board.plugin,uid())
+      pb46.ready=true;pb46.sync=()=>{pb46.pending=[];pb46.render()}
+      const pp46=new Panel(ph46,pb46)
+      pp46.load();pp46.expand()
+      const pc46=pp46.child
+      pc46.tools.get('pen').click()
+      if(pc46.padNav.hidden)throw Error('Pad view nav HUD hidden')
+      const yBefore=pc46.y
+      pc46.padExtendBtn.click()
+      if(pc46.y<=yBefore)throw Error('Pad extend space button did not scroll down')
+      pc46.ballpointOpt.click()
+      const pr46=pc46.canvas.getBoundingClientRect()
+      const penDraw=(pts)=>{
+        pc46.canvas.setPointerCapture=()=>{}
+        pts.forEach(([x,y,pr],i)=>{
+          const type=i===0?'pointerdown':i===pts.length-1?'pointerup':'pointermove'
+          pc46.canvas.onpointerdown && i===0 && pc46.canvas.onpointerdown(new PointerEvent(type,{pointerId:61,pointerType:'pen',button:0,buttons:1,pressure:pr,clientX:pr46.left+x*pr46.width/pc46.viewW,clientY:pr46.top+y*pr46.height/pc46.viewH}))
+          if(i>0&&i<pts.length-1)pc46.canvas.onpointermove(new PointerEvent(type,{pointerId:61,pointerType:'pen',button:0,buttons:1,pressure:pr,clientX:pr46.left+x*pr46.width/pc46.viewW,clientY:pr46.top+y*pr46.height/pc46.viewH}))
+          if(i===pts.length-1)pc46.canvas.onpointerup(new PointerEvent(type,{pointerId:61,pointerType:'pen',button:0,buttons:0,pressure:pr,clientX:pr46.left+x*pr46.width/pc46.viewW,clientY:pr46.top+y*pr46.height/pc46.viewH}))
+        })
+      }
+      penDraw([[100,100,.2],[150,100,.5],[200,100,.9]])
+      if(pb46.lines.at(-1).widths)throw Error('ballpoint stroke should not store pressure widths')
+      pc46.fountainOpt.click()
+      penDraw([[100,160,.15],[150,160,.5],[200,160,.95]])
+      const fStroke=pb46.lines.at(-1)
+      if(!fStroke.widths||fStroke.widths[0]>=fStroke.widths.at(-1))throw Error('fountain stroke missing pressure taper')
+      // Smart 75% lasso selects multi-point ink stroke even if tail pokes outside loop.
+      const ly0=Math.round(pc46.y+300)
+      const longInk={id:uid(),color:colors[0],width:4,points:Array.from({length:10},(_,i)=>[300+i*10,ly0])}
+      pb46.change({remove:[],add:[longInk]})
+      pc46.tools.get('lasso').click()
+      const lassoPts=[[280,ly0-30],[385,ly0-30],[385,ly0+30],[280,ly0+30],[280,ly0-30]]
+      pc46.canvas.setPointerCapture=()=>{}
+      pc46.canvas.onpointerdown(new PointerEvent('pointerdown',{pointerId:62,pointerType:'pen',button:0,buttons:1,clientX:pr46.left+(lassoPts[0][0]-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,clientY:pr46.top+(lassoPts[0][1]-pc46.y)*pc46.zoom*pr46.height/pc46.viewH}))
+      for(const [lx,ly] of lassoPts.slice(1,-1))pc46.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:62,pointerType:'pen',button:0,buttons:1,clientX:pr46.left+(lx-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,clientY:pr46.top+(ly-pc46.y)*pc46.zoom*pr46.height/pc46.viewH}))
+      pc46.canvas.onpointerup(new PointerEvent('pointerup',{pointerId:62,pointerType:'pen',button:0,buttons:0,clientX:pr46.left+(lassoPts.at(-1)[0]-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,clientY:pr46.top+(lassoPts.at(-1)[1]-pc46.y)*pc46.zoom*pr46.height/pc46.viewH}))
+      if(!pc46.selected.has(longInk.id))throw Error('smart 75% lasso failed to select stroke with small outside tail')
+      // 9. v0.47.0: Desktop removes partial eraser, Pad puts Select first & never auto-switches on finger tap, HL-only partial eraser on Pad, and Handwritten Math -> LaTeX recognition + SVG round-trip.
+      const quickBtns=[...pc46.quick.querySelectorAll('button')]
+      if(quickBtns[0]!==pc46.tools.get('select'))throw Error('Pad Select tool is not first in rail')
+      // Pad HL-only partial eraser preserves pen ink while cutting highlighter.
+      const pPen={id:uid(),color:colors[0],width:4,points:[[100,ly0+100],[260,ly0+100]]}
+      const pHl={id:uid(),color:markers[1],width:28,marker:true,points:[[100,ly0+100],[260,ly0+100]]}
+      pb46.change({remove:[],add:[pPen,pHl]})
+      setInput(view.board.plugin,eraserHlKey,'yes')
+      pc46.tools.get('erase').click();pc46.partialEraserOpt.click()
+      pc46.canvas.onpointerdown(new PointerEvent('pointerdown',{pointerId:63,pointerType:'pen',button:0,buttons:1,clientX:pr46.left+(180-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,clientY:pr46.top+(ly0+80-pc46.y)*pc46.zoom*pr46.height/pc46.viewH}))
+      pc46.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:63,pointerType:'pen',button:0,buttons:1,clientX:pr46.left+(180-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,clientY:pr46.top+(ly0+120-pc46.y)*pc46.zoom*pr46.height/pc46.viewH}))
+      pc46.canvas.onpointerup(new PointerEvent('pointerup',{pointerId:63,pointerType:'pen',button:0,buttons:0,clientX:pr46.left+(180-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,clientY:pr46.top+(ly0+120-pc46.y)*pc46.zoom*pr46.height/pc46.viewH}))
+      if(!pb46.lines.some(l=>l.id===pPen.id)||pb46.lines.some(l=>l.id===pHl.id)||pc46.prefs.mode!=='cut')throw Error('Pad HL-only partial eraser failed or switched tool')
+      setInput(view.board.plugin,eraserHlKey,'no')
+      // Finger tap on a stroke while in Pen mode must NOT auto-switch Pad to Select.
+      pc46.tools.get('pen').click()
+      const tapX=pr46.left+(140-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,tapY=pr46.top+(ly0+100-pc46.y)*pc46.zoom*pr46.height/pc46.viewH
+      pc46.canvas.dispatchEvent(new PointerEvent('pointerdown',{pointerId:64,pointerType:'touch',clientX:tapX,clientY:tapY,bubbles:true,cancelable:true}))
+      pc46.canvas.dispatchEvent(new PointerEvent('pointerup',{pointerId:64,pointerType:'touch',clientX:tapX,clientY:tapY,bubbles:true,cancelable:true}))
+      if(pc46.prefs.mode!=='pen')throw Error('Pad finger tap unexpectedly switched away from pen to '+pc46.prefs.mode)
+      const eqStrokes=[
+        {id:uid(),color:colors[0],width:4,points:[[100,100],[135,140]]},{id:uid(),color:colors[0],width:4,points:[[135,100],[100,140]]}, // x
+        {id:uid(),color:colors[0],width:4,points:[[175,105],[175,135]]},{id:uid(),color:colors[0],width:4,points:[[160,120],[190,120]]}, // +
+        {id:uid(),color:colors[0],width:4,points:[[220,100],[220,140]]}, // 1
+        {id:uid(),color:colors[0],width:4,points:[[255,112],[290,112]]},{id:uid(),color:colors[0],width:4,points:[[255,128],[290,128]]}, // =
+        {id:uid(),color:colors[0],width:4,points:[[330,100],[330,140]]} // 1
+      ]
+      pb46.change({remove:[],add:eqStrokes})
+      pc46.tools.get('select').click()
+      pc46.selected=new Set(eqStrokes.map(l=>l.id));pc46.draw()
+      if(pc46.selMath.hidden)throw Error('AI conversion unavailable')
+      const originalConfig=loadMathAiConfig,originalRequire=window.require
+      const tick=()=>new Promise(resolve=>requestAnimationFrame(()=>resolve()))
+      try{
+        let calls=0,response={status:503,text:''}
+        window.require=id=>({...originalRequire(id),requestUrl:async()=>{calls++;return response}})
+        loadMathAiConfig=()=>null
+        pc46.selMath.click()
+        if(pc46.textDialog||calls)throw Error('missing configuration must block recognition')
+        pc46.editMath([100,100])
+        if(!pc46.textDialog?.open||calls)throw Error('offline manual entry')
+        pc46.textDialog.close();await tick()
+        loadMathAiConfig=()=>({url:'https://ocr.invalid',model:'fixture'})
+        pc46.selMath.click()
+        await tick()
+        const dialog=pc46.textDialog,field=dialog.querySelector('textarea')
+        const retry=()=>dialog.querySelector('.ii-math-status button')
+        if(!retry()||field.value||!eqStrokes.every(l=>pb46.lines.some(v=>v.id===l.id)))throw Error('HTTP failure changed handwriting')
+        const answer=content=>({status:200,text:JSON.stringify({choices:[{message:{content}}]})})
+        response=answer('')
+        retry().click();await tick()
+        if(field.value||!retry())throw Error('empty response produced offline fallback')
+        response=answer('x + 1 = 1')
+        retry().click();await tick()
+        if(field.value!=='x + 1 = 1'||calls!==3)throw Error('AI retry failed')
+        dialog.querySelector('.mod-cta').click()
+        if(!decode(encode(pb46.lines)).some(l=>l.latex==='x + 1 = 1'))throw Error('LaTeX SVG round-trip failed')
+        response=answer("X'")
+        pc46.editMath([200,120],null,eqStrokes)
+        const manual=pc46.textDialog.querySelector('textarea')
+        manual.value='X^{2}';manual.dispatchEvent(new Event('input'))
+        await tick()
+        if(manual.value!=='X^{2}')throw Error('AI overwrote manual edits')
+        pc46.textDialog.close();await tick()
+        // v0.51.1: Unified Formula Studio on Pad — exclusive ∑ tool highlight, zero blank preview box before recognition, 1-finger pan vs Apple Pencil erase, unified preview-only circle-to-rewrite, non-overlapping Before strip, archived original ink & multi-line parallel equations.
+        pc46.tools.get('pen').click()
+        pc46.tools.get('math').click()
+        await tick()
+        const padDlg=pc46.textDialog,padCv=padDlg?.querySelector('.ii-math-pad'),prevCv=padDlg?.querySelector('.ii-math-preview-canvas'),padStage=padDlg?.querySelector('.ii-math-stage')
+        if(!padDlg?.open||!padCv||!prevCv||padDlg.querySelector('.ii-math-pad-wrap').hidden)throw Error('Pad math button should open Formula Studio')
+        if(pc46.prefs.mode!=='math'||pc46.tools.get('math').getAttribute('aria-pressed')!=='true'||pc46.tools.get('pen').getAttribute('aria-pressed')==='true')throw Error('selecting math should exclusively highlight math tool and deselect previous tool')
+        if(!padStage?.hidden)throw Error('empty formula preview stage should stay hidden on Pad before recognition')
+        const padCodeWrap=padDlg.querySelector('.ii-math-code')
+        if(!padCodeWrap?.hidden)throw Error('Pad LaTeX keyboard textarea should be hidden by default in Formula Studio')
+        const kbdToggle=padDlg.querySelector('[aria-label="切换键盘代码微调"]')
+        if(!kbdToggle)throw Error('Pad keyboard fallback toggle button missing')
+        const padEv=(type,x,y,pointerType='pen',id=70,buttons=1)=>{
+          const r=padCv.getBoundingClientRect()
+          return new PointerEvent(type,{pointerId:id,pointerType,button:0,buttons:type==='pointerup'?0:buttons,pressure:pointerType==='pen'&&type!=='pointerup'?0.6:0,clientX:r.left+x*r.width/(padCv.width/2),clientY:r.top+y*r.height/(padCv.height/2)})
+        }
+        const padStroke=(pts,pointerType='pen',id=70)=>{
+          pts.forEach(([x,y],i)=>{
+            const type=i===0?'pointerdown':i===pts.length-1?'pointerup':'pointermove'
+            const ev=padEv(type,x,y,pointerType,id)
+            if(i===0)padCv.onpointerdown(ev)
+            else if(i<pts.length-1)padCv.onpointermove(ev)
+            else padCv.onpointerup(ev)
+          })
+        }
+        const segBtns=[...padDlg.querySelectorAll('.ii-math-seg button')]
+        if(segBtns.length!==2)throw Error('Formula Studio segmented bar should have unified [Pen, Erase] without duplicate patch button')
+        const [bPen,bErase]=segBtns
+        const [bUndo,bRedo,bClear]=[...padDlg.querySelectorAll('.ii-math-hist button')]
+        const bSend=padDlg.querySelector('.ii-math-send')
+        const [bRestoreInk,bCenter]=[...padDlg.querySelectorAll('.ii-math-pad-hud button')]
+        if(!bPen||!bErase||!bUndo||!bRedo||!bClear||!bSend||!bRestoreInk||!bCenter)throw Error('Formula Studio controls missing')
+        if(!bSend.disabled||!bCenter.hidden||!bRestoreInk.hidden)throw Error('initial Formula Studio HUD/send states wrong')
+        // Draw two strokes with Apple Pencil.
+        padStroke([[40,80],[120,140]],'pen',71)
+        padStroke([[180,80],[260,140]],'pen',72)
+        if(bSend.disabled||bUndo.disabled)throw Error('scratchpad buttons did not enable after drawing')
+        // 1. Eraser drag with Apple Pencil must erase stroke and MUST NOT pan canvas (center button stays hidden).
+        bErase.click()
+        padStroke([[200,95],[240,125]],'pen',73)
+        if(!bCenter.hidden)throw Error('Apple Pencil eraser must never pan the formula canvas')
+        bUndo.click()
+        if(bRedo.disabled)throw Error('scratchpad undo failed')
+        bRedo.click()
+        // 2. Single-finger touch drag pans the infinite canvas smoothly without drawing strokes, and reveals Center button.
+        padStroke([[360,120],[290,105],[220,90]],'touch',74)
+        if(bCenter.hidden)throw Error('1-finger touch drag did not pan the infinite formula canvas')
+        bCenter.click()
+        // Send to AI: stage reveals, original ink archives into clean Rewrite Pad (no stale handwriting!), while Insert Ink & Restore Ink stay ready.
+        response=answer('f(x) = \\frac{9}{b} + c')
+        bSend.click();await tick()
+        const padField=padDlg.querySelector('textarea')
+        if(padField.value!=='f(x) = \\frac{9}{b} + c'||padStage.hidden||!padDlg.querySelector('.ii-math-status').textContent.includes('fixture'))throw Error('scratchpad AI send failed')
+        if(!bClear.disabled||bRestoreInk.hidden||padDlg.querySelector('.ii-math-insert-ink').disabled)throw Error('AI recognition should transition pad into clean Rewrite Pad while preserving archived ink')
+        // 3. Zero-keyboard circle-to-rewrite on Formula Preview Card: circle the numerator "9", write replacement, tap Partial Replace, verify Before strip + surgical splice + clean Rewrite Pad + Undo Patch!
+        const prevRect=prevCv.getBoundingClientRect()
+        const mPrev=measureMath(prevCv.getContext('2d'),padField.value,32)
+        const sPrev=Math.min(1.15,(720-40)/Math.max(1,mPrev.w),(108-20)/Math.max(1,mPrev.h))
+        const oxPrev=(720-mPrev.w*sPrev)/2,oyPrev=(108-mPrev.h*sPrev)/2
+        const lay0=layoutMathNode(prevCv.getContext('2d'),parseLatexAst(padField.value),32,false,null,0,true)
+        const liveHits=collectMathHits(prevCv.getContext('2d'),padField.value,32,oxPrev+Math.max(4,(mPrev.w-lay0.w)/2)*sPrev,oyPrev+Math.max(0,(mPrev.h-lay0.h)/2)*sPrev,lay0.w*sPrev,lay0.h*sPrev)
+        const live9=liveHits.find(h=>padField.value.slice(h.start,h.end)==='9')
+        if(!live9)throw Error('live preview hit map missed numerator 9')
+        const prevEv=(type,x,y,id=79)=>new PointerEvent(type,{pointerId:id,pointerType:'pen',button:0,buttons:type==='pointerup'?0:1,pressure:type==='pointerup'?0:0.6,clientX:prevRect.left+x*prevRect.width/720,clientY:prevRect.top+y*prevRect.height/108})
+        prevCv.onpointerdown(prevEv('pointerdown',live9.x-2,live9.y-2))
+        prevCv.onpointermove(prevEv('pointermove',live9.x+live9.w+2,live9.y+live9.h+2))
+        prevCv.onpointerup(prevEv('pointerup',live9.x+live9.w+2,live9.y+live9.h+2))
+        if(!padDlg.querySelector('.ii-math-studio').classList.contains('ii-math-patch-mode'))throw Error('circling preview part did not enter Local Patch Mode')
+        if(!bSend.disabled)throw Error('partial replace send button should wait for rewritten strokes')
+        padStroke([[120,70],[180,150]],'pen',80)
+        if(bSend.disabled)throw Error('partial replace send button did not enable after rewriting')
+        response=answer('a')
+        bSend.click();await tick()
+        if(padField.value!=='f(x) = \\frac{a}{b} + c')throw Error('partial AI replace failed: got '+padField.value)
+        if(padDlg.querySelector('.ii-math-studio').classList.contains('ii-math-patch-mode'))throw Error('patch mode should exit after partial replace')
+        if(!bClear.disabled)throw Error('Rewrite Pad should stay clean after partial replace without showing stale strokes')
+        // Dedicated non-overlapping Before-Patch comparison strip appears and Undo Patch restores previous LaTeX cleanly.
+        const prevStripEl=padDlg.querySelector('.ii-math-prev-strip')
+        const bUndoPatch=prevStripEl?.querySelector('button')
+        if(!prevStripEl||prevStripEl.hidden||!bUndoPatch)throw Error('Before-patch preview strip missing after partial replace')
+        bUndoPatch.click()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c'||!prevStripEl.hidden)throw Error('undo patch did not restore previous formula or hide Before strip')
+        // 3b. Circle-to-Insert (before / after) & Circle-to-Delete (instant without AI, smart script cleanup + Undo).
+        const reHits=collectMathHits(prevCv.getContext('2d'),padField.value,32,oxPrev+Math.max(4,(mPrev.w-lay0.w)/2)*sPrev,oyPrev+Math.max(0,(mPrev.h-lay0.h)/2)*sPrev,lay0.w*sPrev,lay0.h*sPrev)
+        const hitC=reHits.find(h=>padField.value.slice(h.start,h.end)==='c')
+        if(!hitC)throw Error('hit map missed token c')
+        prevCv.onpointerdown(prevEv('pointerdown',hitC.x-2,hitC.y-2,82))
+        prevCv.onpointermove(prevEv('pointermove',hitC.x+hitC.w+2,hitC.y+hitC.h+2,82))
+        prevCv.onpointerup(prevEv('pointerup',hitC.x+hitC.w+2,hitC.y+hitC.h+2,82))
+        const opAfter=padDlg.querySelector('.ii-math-patch-ops button[data-op="after"]')
+        const delPartBtn=padDlg.querySelector('.ii-math-patch-del')
+        if(!opAfter||!delPartBtn||delPartBtn.hidden)throw Error('patch insert/delete controls missing')
+        opAfter.click()
+        padStroke([[120,70],[180,150]],'pen',83)
+        response=answer('+ d')
+        bSend.click();await tick()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c + d')throw Error('circle-to-insert after failed: got '+padField.value)
+        // Circle & Delete "+ d" or "d" directly with zero AI call, and verify smart exponent deletion x^{2} -> x.
+        const callsBeforeDel=calls
+        const mDel=measureMath(prevCv.getContext('2d'),padField.value,32)
+        const sDel=Math.min(1.15,(720-40)/Math.max(1,mDel.w),(108-20)/Math.max(1,mDel.h))
+        const oxDel=(720-mDel.w*sDel)/2,oyDel=(108-mDel.h*sDel)/2
+        const layDel=layoutMathNode(prevCv.getContext('2d'),parseLatexAst(padField.value),32,false,null,0,true)
+        const delHits=collectMathHits(prevCv.getContext('2d'),padField.value,32,oxDel+Math.max(4,(mDel.w-layDel.w)/2)*sDel,oyDel+Math.max(0,(mDel.h-layDel.h)/2)*sDel,layDel.w*sDel,layDel.h*sDel)
+        const hitD=delHits.find(h=>padField.value.slice(h.start,h.end)==='d')
+        prevCv.onpointerdown(prevEv('pointerdown',hitD.x-2,hitD.y-2,84))
+        prevCv.onpointermove(prevEv('pointermove',hitD.x+hitD.w+2,hitD.y+hitD.h+2,84))
+        prevCv.onpointerup(prevEv('pointerup',hitD.x+hitD.w+2,hitD.y+hitD.h+2,84))
+        delPartBtn.click()
+        if(calls!==callsBeforeDel||padField.value.endsWith('d')||prevStripEl.hidden)throw Error('circle-to-delete failed: '+padField.value)
+        if(deleteMathRange('x^{2} + 1',{start:3,end:4})!=='x + 1')throw Error('smart exponent delete failed')
+        // Edge tap past end of formula opens append caret directly!
+        prevCv.onpointerdown(prevEv('pointerdown',700,54,85))
+        prevCv.onpointerup(prevEv('pointerup',700,54,85))
+        if(!padDlg.querySelector('.ii-math-studio').classList.contains('ii-math-patch-mode'))throw Error('edge tap failed to open append caret')
+        padDlg.querySelector('.ii-math-patch-bar button:last-child').click()
+        bUndoPatch.click();bUndoPatch.click()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c')throw Error('multi-step undo patch failed')
+        // 3c. v0.52.1: Instant zero-AI local single-character recognition preview during local Replace/Insert!
+        const localCandsX=guessLocalMathChar([{points:[[20,20],[80,80]]},{points:[[80,20],[20,80]]}])
+        const localCandsPlus=guessLocalMathChar([{points:[[50,15],[50,85]]},{points:[[15,50],[85,50]]}])
+        const localCandsMinus=guessLocalMathChar([{points:[[15,50],[85,50]]}])
+        if(!localCandsX.some(c=>c.latex==='x')||localCandsPlus[0]?.latex!=='+'||localCandsMinus[0]?.latex!=='-')throw Error('local math char recognizer failed: '+JSON.stringify({x:localCandsX,p:localCandsPlus,m:localCandsMinus}))
+        // Circle 'c', simulate pen dipping onto padCanvas during preview circling + hover residual pressure + stray micro-dot: local preview bar MUST stay hidden (never show false ". ,")!
+        const callsBeforeLocal=calls
+        prevCv.onpointerdown(prevEv('pointerdown',hitC.x-2,hitC.y-2,86))
+        padCv.onpointermove(padEv('pointermove',200,20,'pen',86,1))
+        prevCv.onpointermove(prevEv('pointermove',hitC.x+hitC.w+2,hitC.y+hitC.h+2,86))
+        prevCv.onpointerup(prevEv('pointerup',hitC.x+hitC.w+2,hitC.y+hitC.h+2,86))
+        const curPadR=padCv.getBoundingClientRect()
+        padCv.onpointermove(new PointerEvent('pointermove',{pointerId:86,pointerType:'pen',button:0,buttons:0,pressure:0.01,clientX:curPadR.left+120,clientY:curPadR.top+60}))
+        padCv.onpointerup(padEv('pointerup',120,60,'pen',86,0))
+        const localBarEl=padDlg.querySelector('.ii-math-local-bar')
+        if(!localBarEl||!localBarEl.hidden)throw Error('local preview bar leaked before writing (e.g. false . , on hover/bleed-through)')
+        padStroke([[120,60],[121,60]],'pen',92)
+        if(!localBarEl.hidden)throw Error('stray micro-dot unexpectedly triggered local preview bar')
+        bClear.click()
+        padStroke([[120,60],[150,90],[180,120]],'pen',87)
+        padStroke([[180,60],[150,90],[120,120]],'pen',88)
+        const localXBtn=localBarEl?.querySelector('button[data-latex="x"]')
+        if(!localBarEl||localBarEl.hidden||!localXBtn)throw Error('local preview bar did not show instant x candidate')
+        localXBtn.click()
+        if(calls!==callsBeforeLocal||padField.value!=='f(x) = \\frac{9}{b} + x')throw Error('instant zero-AI local adoption failed: '+padField.value)
+        bUndoPatch.click()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c')throw Error('undo after local adoption failed')
+        // v0.52.4: Even if iPadOS drops pointerup on a single-stroke letter (e.g. 'v'), 220ms live debounce reveals local preview & enables adoption with 0 AI calls, and patch pad stays compact above the fold!
+        prevCv.onpointerdown(prevEv('pointerdown',hitC.x-2,hitC.y-2,93))
+        prevCv.onpointermove(prevEv('pointermove',hitC.x+hitC.w+2,hitC.y+hitC.h+2,93))
+        prevCv.onpointerup(prevEv('pointerup',hitC.x+hitC.w+2,hitC.y+hitC.h+2,93))
+        if(padCv.getBoundingClientRect().height>205)throw Error('patch mode pad height should stay compact above the fold: '+padCv.getBoundingClientRect().height)
+        padCv.onpointerdown(padEv('pointerdown',120,60,'pen',94))
+        padCv.onpointermove(padEv('pointermove',150,130,'pen',94))
+        padCv.onpointermove(padEv('pointermove',180,60,'pen',94))
+        // Intentionally NO pointerup — wait for 220ms live local preview timer!
+        await new Promise(resolve=>setTimeout(resolve,260))
+        const liveVBtn=localBarEl?.querySelector('button[data-latex="v"]')
+        if(!localBarEl||localBarEl.hidden||!liveVBtn||bSend.disabled)throw Error('live local preview failed when pointerup was dropped')
+        liveVBtn.click()
+        if(calls!==callsBeforeLocal||padField.value!=='f(x) = \\frac{9}{b} + v')throw Error('live local adoption after dropped pointerup failed: '+padField.value)
+        bUndoPatch.click()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c')throw Error('undo after live local adoption failed')
+        // Circle 'c', switch to Before (前插), draw '-' and adopt locally with ZERO AI calls!
+        prevCv.onpointerdown(prevEv('pointerdown',hitC.x-2,hitC.y-2,86))
+        prevCv.onpointermove(prevEv('pointermove',hitC.x+hitC.w+2,hitC.y+hitC.h+2,86))
+        prevCv.onpointerup(prevEv('pointerup',hitC.x+hitC.w+2,hitC.y+hitC.h+2,86))
+        const opBefore=padDlg.querySelector('.ii-math-patch-ops button[data-op="before"]')
+        opBefore.click()
+        padStroke([[120,100],[200,100]],'pen',90)
+        const localMinusBtn=localBarEl?.querySelector('button[data-latex="-"]')
+        if(!localMinusBtn)throw Error('local preview bar did not show - candidate in Before insert mode')
+        localMinusBtn.click()
+        if(calls!==callsBeforeLocal||padField.value!=='f(x) = \\frac{9}{b} + - c')throw Error('local zero-AI insert before failed: '+padField.value)
+        bUndoPatch.click()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c')throw Error('undo after local Before insert failed')
+        // Full formula deletion keeps stage & Before strip visible so Undo restores the formula cleanly.
+        prevCv.onpointerdown(prevEv('pointerdown',10,5,91))
+        prevCv.onpointermove(prevEv('pointermove',710,102,91))
+        prevCv.onpointerup(prevEv('pointerup',710,102,91))
+        delPartBtn.click()
+        if(padField.value!==''||padStage.hidden||prevStripEl.hidden)throw Error('full formula deletion hid Before undo strip')
+        bUndoPatch.click()
+        if(padField.value!=='f(x) = \\frac{9}{b} + c')throw Error('undo after full formula deletion failed')
+        // Verify iPadOS TouchEvent(touchType:'stylus') fallback draws on Formula Studio canvas while direct finger touchstart does NOT draw!
+        const mkTouchEv=(name,x,y,touchType,id)=>{
+          const r=padCv.getBoundingClientRect()
+          const ev=new Event(name,{bubbles:true,cancelable:true})
+          const t={identifier:id,touchType,clientX:r.left+x*r.width/(padCv.width/2),clientY:r.top+y*r.height/(padCv.height/2)}
+          ev.changedTouches=[t];ev.touches=name==='touchend'?[]:[t]
+          return ev
+        }
+        padCv.dispatchEvent(mkTouchEv('touchstart',160,100,'direct',301))
+        padCv.dispatchEvent(mkTouchEv('touchmove',220,100,'direct',301))
+        padCv.dispatchEvent(mkTouchEv('touchend',220,100,'direct',301))
+        if(!bClear.disabled)throw Error('direct finger touchstart unexpectedly drew on formula canvas')
+        padCv.dispatchEvent(mkTouchEv('touchstart',160,100,'stylus',302))
+        padCv.dispatchEvent(mkTouchEv('touchmove',220,120,'stylus',302))
+        padCv.dispatchEvent(mkTouchEv('touchend',220,120,'stylus',302))
+        if(bClear.disabled)throw Error('iPadOS stylus TouchEvent fallback failed to draw on formula canvas')
+        bClear.click()
+        // 4. Multi-line / parallel equations stack vertically without overlapping, and collectMathHits dry-run never paints onto canvas.
+        const dryTestCv=document.createElement('canvas');dryTestCv.width=320;dryTestCv.height=160
+        const dryTestCtx=dryTestCv.getContext('2d')
+        const multiTex='a + b = c \\\\ x + y = z'
+        const singleM=measureMath(dryTestCtx,'a + b = c',32),multiM=measureMath(dryTestCtx,multiTex,32)
+        if(parseLatexAst(multiTex).type!=='stack'||multiM.h<=singleM.h*1.6)throw Error('parallel multi-line formula did not stack vertically')
+        const multiHits=collectMathHits(dryTestCtx,multiTex,32,0,0,multiM.w,multiM.h)
+        const dryPixels=dryTestCtx.getImageData(0,0,320,160).data
+        if(dryPixels.some(v=>v!==0))throw Error('collectMathHits dry-run must never paint ghost pixels onto canvas')
+        const hitA=multiHits.find(h=>multiTex.slice(h.start,h.end)==='a'),hitX=multiHits.find(h=>multiTex.slice(h.start,h.end)==='x')
+        if(!hitA||!hitX||hitA.y+hitA.h>hitX.y+2)throw Error('parallel multi-line formula hit boxes overlapped vertically')
+        // Restore original ink button works on demand.
+        bRestoreInk.click()
+        if(bClear.disabled)throw Error('Restore original ink button did not restore strokes')
+        // 5. Keyboard fallback toggle works on demand.
+        kbdToggle.click()
+        if(padCodeWrap.hidden||padField.offsetHeight<=0)throw Error('keyboard toggle failed to reveal LaTeX editor')
+        kbdToggle.click()
+        if(!padCodeWrap.hidden)throw Error('keyboard toggle failed to re-hide LaTeX editor')
+        // 6. Modify handwriting near right edge (including iPadOS dropped pointerdown + mid-stroke pointercancel recovery -> auto-pan camera) and re-send to AI.
+        bPen.click()
+        const moveEv=(x,y,id)=>padEv('pointermove',x,y,'pen',id,1)
+        padCv.onpointermove(moveEv(700,60,75))
+        padCv.onpointermove(moveEv(735,120,75))
+        padCv.onpointercancel(new PointerEvent('pointercancel',{pointerId:75,pointerType:'pen'}))
+        if(bCenter.hidden)throw Error('writing near right edge did not auto-advance camera')
+        response=answer('E = mc^{2}')
+        bSend.click();await tick()
+        if(padField.value!=='E = mc^{2}')throw Error('scratchpad AI re-read failed')
+        padDlg.querySelector('.mod-cta').click()
+        if(!decode(encode(pb46.lines)).some(l=>l.latex==='E = mc^{2}'))throw Error('scratchpad insert formula failed')
+        if(pc46.prefs.mode!=='select')throw Error('creating a formula should return to pointer (select) mode, got '+pc46.prefs.mode)
+        // Verify math mode NEVER draws stray live strokes on paper when dragging.
+        pc46.prefs.mode='math';pc46.draw()
+        pc46.canvas.onpointerdown(new PointerEvent('pointerdown',{pointerId:89,pointerType:'pen',button:0,buttons:1,pressure:.5,clientX:pr46.left+80,clientY:pr46.top+80}))
+        pc46.canvas.onpointermove(new PointerEvent('pointermove',{pointerId:89,pointerType:'pen',button:0,buttons:1,pressure:.5,clientX:pr46.left+180,clientY:pr46.top+140}))
+        if(pc46.active?.line?.points?.length)throw Error('math mode drew stray points on paper: '+pc46.active.line.points.length)
+        pc46.abort()
+        // Direct handwriting insert choice without AI.
+        const beforeInkCount=pb46.lines.length
+        pc46.tools.get('math').click();await tick()
+        const padDlg2=pc46.textDialog,padCv2=padDlg2.querySelector('.ii-math-pad'),r2=padCv2.getBoundingClientRect()
+        const insInkBtn=padDlg2.querySelector('.ii-math-insert-ink')
+        if(!insInkBtn||!insInkBtn.disabled)throw Error('insert handwriting button should start disabled')
+        padCv2.onpointerdown(new PointerEvent('pointerdown',{pointerId:76,pointerType:'pen',button:0,buttons:1,pressure:.5,clientX:r2.left+80*r2.width/(padCv2.width/2),clientY:r2.top+70*r2.height/(padCv2.height/2)}))
+        padCv2.onpointermove(new PointerEvent('pointermove',{pointerId:76,pointerType:'pen',button:0,buttons:1,pressure:.5,clientX:r2.left+140*r2.width/(padCv2.width/2),clientY:r2.top+110*r2.height/(padCv2.height/2)}))
+        padCv2.onpointerup(new PointerEvent('pointerup',{pointerId:76,pointerType:'pen',button:0,buttons:0,pressure:0,clientX:r2.left+140*r2.width/(padCv2.width/2),clientY:r2.top+110*r2.height/(padCv2.height/2)}))
+        if(insInkBtn.disabled)throw Error('insert handwriting button should enable after stroke')
+        insInkBtn.click()
+        if(pb46.lines.length!==beforeInkCount+1||pb46.lines.at(-1).latex)throw Error('direct handwriting insert failed')
+        // Verify full-screen Pad top quick slots hide properly in Select mode and stay compact in Pen/Highlighter mode.
+        pc46.tools.get('select').click()
+        if(getComputedStyle(pc46.padSlots).display!=='none')throw Error('padSlots failed to hide in select mode')
+        pc46.tools.get('pen').click()
+        if(getComputedStyle(pc46.padSlots).display==='none'||pc46.slotSwatches[0].getBoundingClientRect().width>40)throw Error('padSlots display or compact size broken')
+        // v0.50.1/v0.51.0 checks: LaTeX curly braces & cases AST/measure, 1-tap selEdit (opens Formula Studio keyboard-free), Smart Tap-to-Select without stray dot, and bottom-right Pen/Select pill.
+        const casesLatex='f(x) = \\begin{cases} x, & x \\ge 0 \\\\ -x, & x < 0 \\end{cases}'
+        const braceLatex='\\left\\{ \\frac{a}{b} \\right\\} + \\underbrace{x+y}_{n}'
+        if(parseLatexAst(casesLatex).items.at(-1).type!=='matrix'||!measureMath(pc46.ctx,casesLatex,32).h||!measureMath(pc46.ctx,braceLatex,32).w)throw Error('LaTeX braces/cases AST or layout failed')
+        if(pc46.slotPenStyle.hidden)throw Error('Pad top slotPenStyle toggle hidden in pen mode')
+        pc46.slotPenStyle.click()
+        if(penStyleName(view.board.plugin)!=='ballpoint')throw Error('slotPenStyle did not toggle to ballpoint')
+        pc46.slotPenStyle.click()
+        const savedMath=pb46.lines.find(l=>l.latex==='E = mc^{2}')
+        // In Pen mode, a quick Apple Pencil tap directly on an existing formula selects it cleanly instead of leaving a stray dot!
+        pc46.tools.get('pen').click()
+        pc46.lastInkEnd=null
+        const mb=bounds([savedMath]),mcx=(mb.left+mb.right)/2,mcy=(mb.top+mb.bottom)/2
+        const preTapCount=pb46.lines.length
+        const penTap=(wx,wy,id)=>{
+          const cx=pr46.left+(wx-pc46.x)*pc46.zoom*pr46.width/pc46.viewW,cy=pr46.top+(wy-pc46.y)*pc46.zoom*pr46.height/pc46.viewH
+          pc46.canvas.onpointerdown(new PointerEvent('pointerdown',{pointerId:id,pointerType:'pen',button:0,buttons:1,pressure:.4,clientX:cx,clientY:cy}))
+          pc46.canvas.onpointerup(new PointerEvent('pointerup',{pointerId:id,pointerType:'pen',button:0,buttons:0,pressure:0,clientX:cx,clientY:cy}))
+        }
+        penTap(mcx,mcy,80)
+        if(pb46.lines.length!==preTapCount||!pc46.selected.has(savedMath.id)||pc46.prefs.mode!=='pen')throw Error('Apple Pencil smart tap failed: '+JSON.stringify({dl:pb46.lines.length-preTapCount,sel:[...pc46.selected],savedId:savedMath.id,mode:pc46.prefs.mode,mb}))
+        // Tapping blank canvas while a selection is active dismisses selection without leaving a stray dot!
+        penTap(pc46.x+30,pc46.y+30,81)
+        if(pb46.lines.length!==preTapCount||pc46.selected.size)throw Error('Apple Pencil tap on blank should dismiss selection without stray dot')
+        // Bottom-right Pen <-> Select mode pill toggles cleanly.
+        pc46.padModeBtn.click()
+        if(pc46.prefs.mode!=='select')throw Error('padModeBtn did not switch to select')
+        pc46.padModeBtn.click()
+        if(pc46.prefs.mode!=='pen')throw Error('padModeBtn did not switch back to pen')
+        pc46.tools.get('select').click()
+        pc46.selected=new Set([savedMath.id]);pc46.draw()
+        if(pc46.selEdit.hidden||pc46.selSizePills.hidden||!pc46.selFontSize.hidden||!pc46.selSave.hidden)throw Error('Pad selBar touch upgrades missing')
+        pc46.selEdit.click();await tick()
+        if(!pc46.textDialog?.open||pc46.textDialog.querySelector('textarea').value!=='E = mc^{2}'||pc46.textDialog.querySelector('.ii-math-pad-wrap').hidden||!pc46.textDialog.querySelector('.ii-math-code').hidden)throw Error('selEdit on Pad should open keyboard-free Formula Studio')
+        pc46.textDialog.close();await tick()
+        pc46.editText([160,160]);await tick()
+        if(!pc46.textDialog?.classList.contains('ii-pad-text-dialog')||!pc46.textDialog.querySelector('.ii-pad-text-head .mod-cta'))throw Error('Pad iOS top-header text modal missing')
+        pc46.textDialog.close();await tick()
+        bClear // ensure clear button reference exists
+      }finally{loadMathAiConfig=originalConfig;window.require=originalRequire}
+      pp46.collapse();pp46.unload();ph46.remove()
+      // Verify Desktop has no partial eraser, slimmed 14-tool rail, direct fill dots & 3-level widths, hidden penStyle/favorites, 1-4 color hotkeys, and categorized formula tabs.
+      setInput(view.board.plugin,profileKey,'desktop')
+      const dh47=document.body.createDiv()
+      const db47=new Board(view.board.plugin,uid());db47.ready=true;db47.sync=()=>{}
+      const dp47=new Panel(dh47,db47);dp47.load();dp47.edit.click()
+      if(dp47.bar.contains(dp47.tools.get('cut'))||dp47.bar.contains(dp47.tools.get('auto'))||dp47.bar.contains(dp47.tools.get('connect'))||dp47.bar.contains(dp47.tools.get('lasso')))throw Error('desktop toolbar should exclude partial eraser and stylus-only tools')
+      dp47.tools.get('pen').click()
+      if(!dp47.penStyleSwitch.hidden||!dp47.favorites.hidden||dp47.widths.hidden||!dp47.size.hidden)throw Error('desktop top bar should hide penStyle/favorites/size and show 3-level widths')
+      dp47.tools.get('rect').click()
+      if(dp47.fillDotsWrap.hidden||!dp47.fillBtn.hidden)throw Error('desktop should show direct fill dots instead of fill select')
+      dp47.fillDotBtns[2][1].click()
+      if(dp47.prefs.fill!=='#dbeafe')throw Error('desktop fill dot click failed')
+      dp47.canvas.focus()
+      dp47.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'2',bubbles:true,cancelable:true}))
+      if(dp47.prefs.ink!==1)throw Error('desktop number key 2 did not switch ink color')
+      dp47.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'x',bubbles:true,cancelable:true}))
+      if(dp47.prefs.mode==='cut')throw Error('desktop X hotkey should not activate cut')
+      dp47.canvas.dispatchEvent(new KeyboardEvent('keydown',{key:'m',bubbles:true,cancelable:true}))
+      if(dp47.prefs.mode!=='math')throw Error('desktop M hotkey did not activate math')
+      dp47.editMath([200,200])
+      const dMathTabs=dp47.textDialog?.querySelectorAll('.ii-math-tabs button')
+      if(!dMathTabs||dMathTabs.length!==4)throw Error('desktop categorized math tabs missing')
+      dMathTabs[3].click()
+      dp47.textDialog.querySelector('.ii-math-chips button').click()
+      if(!dp47.textDialog.querySelector('textarea').value.includes('\\begin{cases}'))throw Error('desktop formula template chip insert failed')
+      dp47.textDialog.close()
+      dp47.done.click();dp47.unload();dh47.remove()
+      setInput(view.board.plugin,profileKey,prevMode)
+    })
+    await page.evaluate(require('./test-math.cjs'))
+    // --- P0: Obsidian Mobile (.is-mobile) CSS specificity, hidden-element leak & multi-viewport responsive layout audit ---
+    for(const vp of [{width:390,height:844},{width:768,height:1024},{width:1024,height:768}]){
+      await page.setViewportSize(vp)
+      await page.evaluate(async({width})=>{
+        document.body.classList.add('is-mobile')
+        const prevMode=profileName(view.board.plugin)
+        setInput(view.board.plugin,profileKey,'tablet')
+        const host=document.body.createDiv()
+        const b0=new Board(view.board.plugin,uid());b0.ready=true;b0.sync=()=>{}
+        const p0=new Panel(host,b0);p0.load();p0.edit.click()
+        try{
+          p0.editMath([200,200],null,null,{scratchpad:true})
+          const dlg=p0.textDialog
+          // 1. Before recognition: every [hidden] element & button inside dialog must actually be display:none (beating Obsidian .is-mobile button).
+          for(const h of dlg.querySelectorAll('[hidden]')){
+            if(getComputedStyle(h).display!=='none'||h.offsetWidth!==0)throw Error(`hidden element leaked under .is-mobile at ${width}px: ${h.className||h.tagName}`)
+          }
+          // 2. Color dots, icon buttons, and inactive segmented/history buttons must have NO Obsidian default grey box-shadow.
+          for(const btn of dlg.querySelectorAll('.ii-color-dots button, .ii-math-icon-btn, .ii-math-hist button, .ii-math-seg button[aria-pressed="false"]')){
+            if(getComputedStyle(btn).boxShadow!=='none')throw Error(`Obsidian button boxShadow leaked onto ${btn.className||btn.tagName}`)
+          }
+          // 3. No horizontal overflow and no visible button overflows dialog bounds.
+          const dr=dlg.getBoundingClientRect()
+          if(dlg.scrollWidth>dlg.clientWidth+2)throw Error(`Formula Studio overflowed horizontally at ${width}px: ${dlg.scrollWidth}>${dlg.clientWidth}`)
+          for(const btn of dlg.querySelectorAll('button')){
+            if(!btn.offsetWidth&&!btn.offsetHeight)continue
+            const br=btn.getBoundingClientRect()
+            if(br.right>dr.right+3||br.left<dr.left-3)throw Error(`button clipped outside dialog at ${width}px: ${btn.textContent||btn.getAttribute('aria-label')}`)
+          }
+          // 4. After formula exists: preview and patch bar stack cleanly with zero overlap, and visible buttons stay inside dialog.
+          const ta=dlg.querySelector('textarea')
+          ta.value='a + b = c \\\\ x + y = z';ta.dispatchEvent(new Event('input'))
+          const pr=dlg.querySelector('.ii-math-preview').getBoundingClientRect()
+          const pb=dlg.querySelector('.ii-math-patch-bar').getBoundingClientRect()
+          if(pb.top<pr.bottom-1)throw Error(`patch bar overlapped preview at ${width}px`)
+          for(const h of dlg.querySelectorAll('[hidden]')){
+            if(getComputedStyle(h).display!=='none'||h.offsetWidth!==0)throw Error(`hidden element leaked after preview at ${width}px: ${h.className||h.tagName}`)
+          }
+          dlg.close()
+        }finally{
+          p0.done.click();p0.unload();host.remove()
+          setInput(view.board.plugin,profileKey,prevMode)
+          document.body.classList.remove('is-mobile')
+        }
+      },vp)
+    }
+    await page.setViewportSize({width:768,height:960})
+    // Also exercise the upgraded built-in Obsidian diagnostics (diagnose()) end-to-end!
+    await page.evaluate(async()=>{
+      const diagOut=await view.board.plugin.runDiagnostics()
+      if(!diagOut||!diagOut.includes('公式排版')&&!diagOut.includes('Math layout'))throw Error('built-in diagnose() missing math diagnostics: '+diagOut)
+    })
+    console.log('PASS Obsidian Mobile CSS specificity, hidden-element audit, MathJax 3 SVG inlining, 45-symbol local recognizer benchmark & built-in diagnose()')
+    console.log('PASS AI-only conversion, provider isolation, retry, manual editing and LaTeX SVG')
+    console.log('PASS v0.45.0–0.47.0 Miro controls, Pad ergonomics/tool-order, desktop eraser cleanup & Handwritten Math -> LaTeX')
     await page.setViewportSize({width:360,height:780})
     assert.ok(await page.evaluate(()=>view.root.scrollWidth<=view.root.clientWidth&&view.done.getBoundingClientRect().right<=view.root.getBoundingClientRect().right))
     await click('画笔')
@@ -1595,7 +2419,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
       panel.transform(60,90)
       const next=routeInfo(decode(encode(panel.board.lines)).at(-1))
       if(next.end.join()!=='660,290'||next.heads!=='both'||next.route!=='arc')throw Error('curve follow')
-      for(const route of ['direct','horizontal','vertical','step','arc','reverse']){
+      for(const route of ['direct','horizontal','vertical','step','stepV','arc','reverse']){
         for(const heads of ['none','start','end','both']){
           const obj={...link,points:routed([101,97],[502,311],route,heads)}
           const parsed=routeInfo(decode(encode([obj]))[0])
@@ -1655,7 +2479,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     await page.keyboard.press('Meta+a')
     assert.ok(await page.evaluate(()=>view.selection().length===14&&document.activeElement===view.canvas),'select all after text')
     await click('图形模板')
-    await page.locator('.ii-library input').fill('链表副本')
+    await page.locator('.ii-library .ii-text-row input').fill('链表副本')
     await click('保存选区')
     await click('关闭')
     await click('图形模板')
@@ -1714,9 +2538,7 @@ console.log('Testing Sketchleaf '+JSON.parse(fs.readFileSync(asset('manifest.jso
     assert.equal(await count(),0)
     await click('整笔擦除')
     assert.equal(await page.evaluate(()=>view.prefs.mode),'rect')
-    await click('局部擦除')
-    await click('局部擦除')
-    assert.equal(await page.evaluate(()=>view.prefs.mode),'rect')
+    assert.equal(await page.evaluate(()=>view.bar.contains(view.tools.get('cut'))),false)
     await click('文本框')
     const tapAt=async(x,y)=>{
       const pt=await page.evaluate(([x,y])=>{

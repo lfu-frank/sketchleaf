@@ -46,11 +46,23 @@ class Board {
       return this.change(delta,history,ink)
     if(history)this.record(delta)
     const draft=this.localDraft??={op:uid(),remove:[],add:[]}
+    const draftAddIds=new Set(draft.add.map(l=>l.id))
+    const committed=new Map(this.committedLines.map(l=>[l.id,l]))
     const removed=new Set(draft.remove.map(l=>l.id))
-    for(const l of delta.remove)removed.add(l.id)
+    for(const l of delta.remove){
+      if(!draftAddIds.has(l.id)||committed.has(l.id))removed.add(l.id)
+    }
+    const add=[]
+    for(const l of delta.add){
+      const base=removed.has(l.id)?committed.get(l.id):null
+      if(base&&(base===l||encode([base])===encode([l]))){
+        removed.delete(l.id)
+      }else add.push(l)
+    }
     draft.remove=Array.from(removed,id=>({id}))
-    draft.add=apply(draft.add,delta)
-    this.draftBase=null
+    draft.add=apply(draft.add,{remove:delta.remove,add})
+    if(!draft.remove.length&&!draft.add.length)this.localDraft=null
+    this.draftBase=this.draftLines=null
     this.storeDraft()
     this.refreshViews()
   }
@@ -181,8 +193,15 @@ class Board {
     if(peer){
       // Retain touched IDs during a live session if file sync replays an older SVG.
       peer.touched??=new Map()
-      for(const l of delta.remove)peer.touched.set(l.id,null)
-      for(const l of delta.add)peer.touched.set(l.id,l)
+      for(const l of delta.remove){
+        peer.touched.delete(l.id)
+        peer.touched.set(l.id,null)
+      }
+      for(const l of delta.add){
+        peer.touched.delete(l.id)
+        peer.touched.set(l.id,l)
+      }
+      while(peer.touched.size>4096)peer.touched.delete(peer.touched.keys().next().value)
     }
     this.lines=apply(this.committedLines,delta)
     this.pending.push(delta)

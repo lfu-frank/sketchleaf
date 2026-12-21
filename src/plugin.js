@@ -75,10 +75,10 @@ async function diagnose(plugin){
         check(panel.prefs.mode===(key==='r'?'rect':'pen'),tr('电脑快捷键','Desktop shortcuts'))
       }
     }
-    for(let i=0;i<8;i++){
+    for(let i=0;i<papers.length*2;i++){
       panel.paperBtn.click()
       const pixels=panel.ctx.getImageData(0,0,100,100).data
-      check(panel.paper===(i+1)%4&&pixels.some(v=>v!==0)===(panel.paper!==3),chinese?'纸张循环':'Paper cycle')
+      check(panel.paper===(i+1)%papers.length&&pixels.some(v=>v!==0)===(panel.paper!==3),chinese?'纸张循环':'Paper cycle')
     }
     panel.shapeTab.click()
     check(!panel.shapeGroup.hidden&&!panel.inkGroup.hidden,t('图形分组'))
@@ -141,6 +141,9 @@ async function diagnose(plugin){
     check(routeInfo(decode(encode(board.lines)).at(-1))?.mid?.[1]===310,tr('曲线控制点','Curve handle'))
     panel.lineOption('route','step')
     check(routeInfo(board.lines.at(-1))?.route==='step',tr('折线编辑','Edit route'))
+    panel.lineOption('route','stepV')
+    check(routeInfo(board.lines.at(-1))?.route==='stepV',tr('纵阶梯折线','Vertical step route'))
+    panel.history(false)
     panel.history(false)
     panel.history(false)
     panel.history(false)
@@ -161,9 +164,9 @@ async function diagnose(plugin){
     panel.arrange('ungroup')
     check(units(panel.selection()).length===2,tr('解组','Ungroup'))
     result+=tr('、组合与排版',' · Groups and layout')
-    for(const type of ['list','tree','flow']){
+    for(const {id:type} of templateCatalog()){
       const sample=decode(encode(diagram(type,panel.ctx)))
-      check(sample.filter(l=>l.link).length===(type==='tree'?6:2),tr('图形模板','Templates'))
+      check(sample.length>=4&&(type!=='tree'||sample.filter(l=>l.link).length===6),tr('图形模板','Templates'))
     }
     result+=tr('、图形模板',' · Templates')
     panel.tools.get('pen').click()
@@ -175,8 +178,22 @@ async function diagnose(plugin){
     panel.tools.get('cut').click()
     panel.radiusButtons[2].click()
     check(board.plugin.eraserRadius===24&&!panel.radii.hidden,tr('橡皮大小','Eraser size'))
+    // Verify LaTeX multi-line/braces layout, dry-run AST hits, local patch delete/insert & zero-AI char matcher.
+    const casesTex='f(x) = \\begin{cases} x, & x \\ge 0 \\\\ -x, & x < 0 \\end{cases}'
+    const multiTex='a + b = c \\\\ x + y = z'
+    const singleM=measureMath(panel.ctx,'a + b = c',32),multiM=measureMath(panel.ctx,multiTex,32)
+    check(parseLatexAst(casesTex).items.at(-1).type==='matrix'&&multiM.h>singleM.h*1.5,tr('LaTeX 公式排版','LaTeX layout'))
+    check(deleteMathRange('x^{2} + 1',{start:3,end:4})==='x + 1'&&insertMathRange('a + b',{start:4,end:5},'before','2')==='a + 2 b',tr('局部圈改','Local patch'))
+    check(guessLocalMathChar([{points:[[50,15],[50,85]]},{points:[[15,50],[85,50]]}])[0]?.latex==='+',tr('本地单字识别','Local char match'))
+    panel.editMath([240,240])
+    check(panel.textDialog?.open,tr('公式画板','Formula Studio'))
+    panel.textDialog.querySelector('textarea').value='a^{2} + b^{2} = c^{2}'
+    panel.textDialog.querySelector('.mod-cta').click()
+    check(decode(encode(board.lines)).some(l=>l.latex==='a^{2} + b^{2} = c^{2}')&&panel.prefs.mode==='select',tr('公式插入与回指针','Formula insert & pointer'))
+    panel.history(false)
     result+=tr('、常用笔与橡皮大小',' · Pens and eraser size')
     result+=tr('、点选、复制、删除、线型',' · Select, duplicate, delete, dash')
+    result+=tr('、公式排版、局部圈改与本地识别',' · Math layout, local patch & char match')
     if(plugin.options.live&&typeof RTCPeerConnection!=='undefined'){
       const key=randomSecret()
       const testDevice={app:{},boards:new Map()}
@@ -202,21 +219,45 @@ function readOptions(raw){
   const data={...defaults}
   for(const k of Object.keys(defaults)){
     const value=raw?.[k]
-    if(typeof defaults[k]==='boolean' ? typeof value==='boolean' : (k==='width'?[2,4,8]:[0,1,2,3]).includes(value))data[k]=value
+    if(typeof defaults[k]==='boolean' ? typeof value==='boolean' : (k==='width'?[2,4,8]:k==='paper'?[0,1,2,3,4]:[0,1,2,3]).includes(value))data[k]=value
   }
   return data
 }
 class SketchleafSettings extends PluginSettingTab {
   constructor(plugin){super(plugin.app,plugin);this.plugin=plugin}
-  hide(){this.plugin.refreshSession=null}
+  hide(){this.plugin.refreshSession=null;this.plugin.refreshMathAi=null;this.plugin.refreshMathAiStatus=null;this.plugin.refreshOverview=null}
   refreshControls(){
     if(typeof this.update==='function')this.update()
     else this.display()
+  }
+  renderOverview(el){
+    const p=this.plugin,{tr:label}=settingsLocale(p)
+    const draw=()=>{
+      el.replaceChildren()
+      const cfg=loadMathAiConfig(p)
+      const vendorId=matchMathVendor(cfg),vendor=mathAiVendors.find(v=>v.id===vendorId)
+      const head=el.createDiv({cls:'ii-ov-head'})
+      head.createEl('strong').textContent='Sketchleaf'
+      head.createEl('span',{cls:'ii-ov-ver'}).textContent='v'+(p.manifest?.version||'')
+      head.createEl('span',{cls:'ii-ov-chip'}).textContent=p.inputTablet?label('平板模式','Tablet mode'):label('电脑模式','Desktop mode')
+      const pills=el.createDiv({cls:'ii-ov-pills'})
+      const aiPill=pills.createEl('span',{cls:'ii-ov-pill',attr:{'data-ok':String(!!cfg&&!!cfg.key)}})
+      aiPill.textContent=cfg?
+        (vendor?label(vendor.zh,vendor.en):cfg.provider==='mathpix'?'Mathpix':label('自定义 AI','Custom AI'))+' · '+(cfg.model||cfg.appId||''):
+        label('公式 AI 未配置','Formula AI not set')
+      const syncPill=pills.createEl('span',{cls:'ii-ov-pill',attr:{'data-ok':String(!!p.session?.paired)}})
+      syncPill.textContent=p.session?.paired?label('已连接 '+peerLabel(p.session,label),'Connected · '+peerLabel(p.session,label)):
+        p.device?label('已配对 · 待连接','Paired · Offline'):label('单机模式','Single device')
+    }
+    p.refreshOverview=draw
+    draw()
   }
   // Both the legacy tab and the searchable settings renderer use the same rows.
   display(){
     const el=this.containerEl
     el.empty()
+    const ov=el.createDiv({cls:'ii-settings-overview'})
+    this.renderOverview(ov)
     for(const group of this.getSettingDefinitions()){
       new Setting(el).setName(group.heading).setHeading()
       for(const row of group.items)row.render(new Setting(el).setName(row.name).setDesc(row.desc||''))
@@ -230,7 +271,8 @@ class SketchleafSettings extends PluginSettingTab {
       groups.at(-1).items.push(row)
       return {
         addToggle:fn=>{row.render=setting=>{setting.addToggle(fn)}},
-        addDropdown:fn=>{row.render=setting=>{setting.addDropdown(fn)}}
+        addDropdown:fn=>{row.render=setting=>{setting.addDropdown(fn)}},
+        addButton:fn=>{row.render=setting=>{setting.addButton(fn)}}
       }
     }
     const toggle=(key,...args)=>item(...args).addToggle(c=>c.setValue(p.options[key]).onChange(value=>p.update({[key]:value})))
@@ -238,51 +280,73 @@ class SketchleafSettings extends PluginSettingTab {
       for(const [value,title] of Object.entries(choices))c.addOption(value,title)
       c.setValue(String(p.options[key])).onChange(value=>p.update({[key]:Number(value)}))
     })
-    heading('本机操作','Input on this device')
+    heading('LaTeX 手写识别','LaTeX handwriting recognition')
+    groups.at(-1).items.push({
+      name:label('外接 AI 服务','External AI service'),aliases:['OCR','OpenAI','Gemini','Qwen','千问','通义','公式','API Key'],
+      render:setting=>{
+        setting.settingEl.classList.add('ii-settings-host')
+        setting.settingEl.querySelector(':scope > .ii-math-settings')?.remove()
+        const box=setting.settingEl.createDiv({cls:'ii-math-settings ii-settings-card'})
+        const refresh=()=>{
+          const cfg=loadMathAiConfig(p)
+          box.replaceChildren()
+          p.refreshMathAiStatus=null
+          this.renderMathAI(box,cfg)
+          p.refreshOverview?.()
+        }
+        p.refreshMathAi=refresh
+        refresh()
+        return ()=>{
+          box.remove()
+          if(p.refreshMathAi===refresh){p.refreshMathAi=null;p.refreshMathAiStatus=null}
+        }
+      }
+    })
+    heading('本机操作与外观','This device')
     item('设置语言','Settings language','仅影响本机的设置、配对和自检，不改变画板工具栏语言。','Applies to settings, pairing and diagnostics on this device. Board tools follow Obsidian.').addDropdown(c=>{
       c.addOption('auto',label('跟随 Obsidian','Follow Obsidian')).addOption('zh','简体中文').addOption('en','English')
       c.setValue(language).onChange(value=>{
         try{p.app.saveLocalStorage(settingsLanguageKey,value)}
         catch{new Notice(label('设置语言未保存','Could not save settings language'))}
         this.refreshControls()
+        p.updateStatusBar?.()
       })
     })
-    item('操作模式','Input mode','仅保存在本机。电脑支持快捷键和鼠标中键，平板用笔绘图，单指平移，双指缩放。','Local only. Desktop adds shortcuts and middle drag. Draw with a pen on tablets. Drag with one finger and pinch to zoom.').addDropdown(c=>{
+    item('操作模式','Input mode','仅保存在本机。电脑支持快捷键与鼠标；平板专注 Apple Pencil 手写与单指漫游。','Local only. Desktop uses mouse & shortcuts; tablet focuses on stylus writing and touch pan.').addDropdown(c=>{
       c.addOption('auto',label('自动识别','Automatic')).addOption('desktop',label('电脑 · 鼠标和键盘','Desktop · Mouse and keyboard')).addOption('tablet',label('平板 · 手指和笔','Tablet · Touch and pen'))
       c.setValue(profileName(p)).onChange(mode=>{setInput(p,profileKey,mode);this.refreshControls()})
     })
-    item('画布外观','Canvas appearance','仅保存在本机。深色画布仅调整屏幕显示，保存的 SVG 文件仍保持浅色纸张配色，便于导出和打印。','Local only. Dark canvas adapts on-screen colors while keeping saved SVG files light-paper friendly.').addDropdown(c=>{
+    item('画布外观','Canvas appearance','仅保存在本机。深色画布只调整屏幕显示，SVG 文件仍保持浅色纸张，便于导出打印。','Local only. Dark canvas adapts on-screen display while keeping saved SVGs print-friendly.').addDropdown(c=>{
       c.addOption('auto',label('跟随 Obsidian 主题','Follow Obsidian theme')).addOption('light',label('浅色纸张','Light paper')).addOption('dark',label('深色画布','Dark canvas'))
       c.setValue(canvasThemeName(p)).onChange(mode=>setInput(p,canvasThemeKey,mode))
     })
     if(p.inputTablet){
-      item('平板工具栏位置','Tablet dock position','仅保存在本机。右手持笔推荐放在左侧，便于左手拇指切换工具并防止手掌误触底部。','Local only. Left dock is ideal for right-handed Apple Pencil use and keeps the bottom edge clear for your palm.').addDropdown(c=>{
+      item('平板工具栏位置','Tablet dock position','仅保存在本机。右手持笔推荐左侧，便于左手拇指切工具并防手掌误触。','Local only. Left dock is ideal for right-handed Apple Pencil use.').addDropdown(c=>{
         c.addOption('bottom',label('底部居中','Bottom')).addOption('left',label('左侧悬浮（右手持笔推荐）','Left side (right-handed)')).addOption('right',label('右侧悬浮（左手持笔推荐）','Right side (left-handed)'))
         c.setValue(padDockPos(p)).onChange(pos=>setInput(p,dockPosKey,pos))
       })
-      item('加强防误触','Enhanced palm rejection','画笔和荧光笔模式下，画布只接受笔输入。切换到手掌工具可用手指平移和缩放。仅保存在本机。','Ignore finger gestures on the canvas with the pen or highlighter selected. Switch to the hand tool to pan and pinch. Local to this device.').addToggle(c=>{
+      item('加强防误触','Enhanced palm rejection','画笔和荧光笔模式下画布仅响应触控笔，切到抓手工具后可用手指平移。','Ignore finger touches on the canvas while in pen or highlighter mode.').addToggle(c=>{
         c.setValue(localInput(p,palmKey)==='yes').onChange(on=>setInput(p,palmKey,on?'yes':'no'))
       })
     }
-    heading('画板默认值','Board defaults')
-    pick('paper',paperNames.map(t),'纸张','Paper','单独换过纸张的画板会保留原来的选择。','Boards with a local paper override keep it.')
-    pick('ink',penNames.map(t),'画笔颜色','Pen color','重新打开画板后生效。','Applies when you reopen a board.')
-    pick('width',{2:t('细'),4:t('中'),8:t('粗')},'笔画粗细','Stroke width','只影响之后绘制的笔迹。','Applies to new strokes after reopening a board.')
+    heading('画板与书写','Board & drawing')
+    pick('paper',paperNames.map(t),'纸张','Paper','已单独换过纸张的画板保留原选择。','Boards with a local paper override keep it.')
+    pick('ink',penNames.map(t),'画笔颜色','Pen color','重新打开画板后生效。','Applies when reopening a board.')
+    pick('width',{2:t('细'),4:t('中'),8:t('粗')},'笔画粗细','Stroke width','只影响之后绘制的新笔迹。','Applies to new strokes.')
     toggle('openNew','插入后直接编辑','Edit new boards immediately','关闭后需点击画板右下角的编辑按钮。','Turn off to start in viewing mode.')
-    heading('书写','Drawing')
-    toggle('pressure','触控笔压感','Pen pressure','根据笔压调整线宽，需设备支持。','Vary the width of new pen strokes on supported devices.')
-    if(p.inputTablet)toggle('autoResume','擦完自动返回','Resume after erasing','触控笔擦除后回到上一个工具。','Return to the previous tool after a successful pen erase.')
-    toggle('straighten','停笔拉直','Hold to straighten','直线附近停笔约半秒后自动拉直。','Pause at the end of a nearly straight stroke for half a second.')
+    toggle('pressure','触控笔压感','Pen pressure','根据笔压调整钢笔笔锋，需设备支持。','Vary pen stroke taper with stylus pressure.')
+    toggle('straighten','停笔拉直','Hold to straighten','画直线或荧光笔时停笔约半秒自动拉直。','Pause briefly at the end of a stroke to straighten it.')
+    if(p.inputTablet)toggle('autoResume','擦完自动返回','Resume after erasing','触控笔擦除后自动回到上一个工具。','Return to the previous tool after erasing.')
     heading('跨设备','Devices')
-    toggle('live','双向实时编辑','Live editing','点完成后发送本机草稿，由扫码设备保存。关闭保留配对。','Tap Done to send local edits. The scanning device saves. Turning this off keeps the pairing.')
+    toggle('live','双向实时编辑','Live editing','点完成后发送本机草稿，由扫码设备保存。关闭保留配对。','Tap Done to send local edits. Turning this off keeps the pairing.')
     groups.at(-1).items.push({
-      name:label('配对与维护','Pairing and maintenance'),
-      aliases:['Cloudflare','QR','WebRTC','Diagnostics','Reset','自检','重置','配对','自动重连'],
+      name:label('配对与连接','Pairing and connection'),
+      aliases:['Cloudflare','QR','WebRTC','配对','自动重连'],
       render:setting=>{
         setting.settingEl.classList.add('ii-settings-host')
         // Obsidian can reuse the row when update() refreshes the search index.
         setting.settingEl.querySelector(':scope > .ii-device-settings')?.remove()
-        const el=setting.settingEl.createDiv({cls:'ii-device-settings'})
+        const el=setting.settingEl.createDiv({cls:'ii-device-settings ii-settings-card'})
         this.renderDevices(el)
         const refresh=p.refreshSession
         return ()=>{
@@ -291,7 +355,125 @@ class SketchleafSettings extends PluginSettingTab {
         }
       }
     })
+    heading('维护与自检','Maintenance & diagnostics')
+    item('画板功能自检','Run diagnostics','使用临时画板验证绘图、模板与本机双向加密同步。','Tests a temporary board, templates, and local encrypted sync.').addButton(c=>c.setButtonText(label('运行自检','Run checks')).onClick(async()=>{
+      c.setDisabled(true)
+      try{await p.runDiagnostics()}finally{c.setDisabled(false)}
+    }))
+    item('恢复默认设置','Restore defaults','重置画板与书写偏好，保留笔迹、单张画板纸张、配对与 AI 密钥。','Resets drawing defaults while keeping drawings, pairing and AI key.').addButton(c=>c.setButtonText(label('恢复默认','Reset')).onClick(async()=>{
+      await p.update({...defaults,live:p.options.live})
+      this.refreshControls()
+    }))
     return groups
+  }
+  renderMathAI(el,cfg){
+    const p=this.plugin,{tr:label}=settingsLocale(p)
+    let vendorId=matchMathVendor(cfg)||'gemini'
+    const vendorOf=id=>mathAiVendors.find(v=>v.id===id)||mathAiVendors[0]
+    const initialVendor=vendorOf(vendorId)
+    let modelId=initialVendor.models.some(m=>m.id===cfg?.model)?cfg.model:initialVendor.models[0].id
+    const form=el.createDiv({cls:'ii-ai-form'})
+    const render=()=>{
+      form.replaceChildren()
+      const vendor=vendorOf(vendorId)
+      if(!vendor.models.some(m=>m.id===modelId))modelId=vendor.models[0].id
+      const sameVendor=cfg?.provider==='vision'&&(cfg.url===vendor.url||matchMathVendor(cfg)===vendor.id)
+      const hasSavedKey=sameVendor&&!!cfg?.key
+      const topBar=form.createDiv({cls:'ii-ai-card-head'})
+      topBar.createEl('span',{cls:'ii-ai-card-title'}).textContent=label('公式视觉模型服务','Formula vision AI')
+      const stateBadge=topBar.createEl('span',{cls:'ii-ai-state',attr:{'data-saved':String(hasSavedKey)}})
+      stateBadge.textContent=hasSavedKey?label('已配置 API Key','API Key saved'):
+        cfg&&!sameVendor?label('切换服务需重新填 Key','Enter key for '+vendor.id):
+        label('未配置 API Key','API Key needed')
+      // 1. Provider selector (Gemini / Qwen / OpenAI) — endpoint switches automatically.
+      new Setting(form).setName(label('AI 服务商','AI provider'))
+        .setDesc(label('自动切换接口：'+vendor.host+'（支持 Gemini、通义千问 Qwen、OpenAI）','Auto endpoint: '+vendor.host))
+        .addDropdown(c=>{
+          for(const v of mathAiVendors)c.addOption(v.id,label(v.zh,v.en))
+          c.setValue(vendorId).onChange(id=>{
+            vendorId=id
+            modelId=vendorOf(id).models[0].id
+            render()
+          })
+        })
+      // 2. Cost-effective vision model selector for the selected provider (single source of truth, no duplicate text box).
+      new Setting(form).setName(label('选择模型','Model'))
+        .setDesc(label('精选适合手写公式识别的高性价比视觉模型。','Curated cost-effective vision models for handwritten math.'))
+        .addDropdown(c=>{
+          for(const m of vendor.models)c.addOption(m.id,label(m.zh,m.en))
+          c.setValue(modelId).onChange(id=>{modelId=id})
+        })
+      // 3. API Key input with unmistakable filled placeholder & saved state.
+      let secret
+      const keySetting=new Setting(form).setName('API Key')
+        .setDesc(hasSavedKey?
+          label('已填充并安全存于本机密钥存储 · 留空保存将保留原密钥，粘贴新密钥即可覆盖。','Saved securely on this device · Leave blank to keep existing key, or paste a new one.'):
+          label('仅保存在本机 Obsidian 密钥存储，绝不写入笔记或仓库。','Stored locally in Obsidian secret storage; never written to your vault.'))
+        .addText(c=>{
+          secret=c
+          c.setPlaceholder(hasSavedKey?
+            label('••••••••••••••••（已填充，留空保留）','•••••••••••••••• (Saved, blank keeps key)'):
+            label(vendor.keyHintZh,vendor.keyHintEn))
+          c.inputEl.type='password'
+          c.inputEl.autocomplete='off'
+          c.inputEl.setAttribute('aria-label','API Key')
+          c.inputEl.classList.toggle('ii-key-saved',hasSavedKey)
+        })
+      if(hasSavedKey){
+        const badge=(keySetting.controlEl||keySetting.settingEl).createEl('span',{cls:'ii-key-badge'})
+        badge.textContent=label('已填充','Filled')
+      }
+      // 4. Unified sleek action row: Save, Test, Sync to paired device, Clear.
+      const actions=new Setting(form).setName(label('操作与同步','Actions & sync'))
+      actions.settingEl.classList.add('ii-ai-actions-row')
+      const save=clear=>{
+        if(!clear&&!sameVendor&&!secret.getValue().trim()){
+          new Notice(label('请先填入 '+vendor.zh+' 的 API Key','Please enter your '+vendor.en+' API key first'))
+          secret.inputEl.focus()
+          return
+        }
+        try{
+          saveMathAiConfig(p,clear?null:{provider:'vision',url:vendor.url,model:modelId},secret.getValue())
+          cfg=loadMathAiConfig(p)
+          new Notice(clear?label('已清除识别配置','Recognition settings cleared'):label('已保存：'+vendor.zh+' · '+modelId,'Saved: '+vendor.en+' · '+modelId))
+          p.refreshMathAi?.()
+        }catch{new Notice(label('保存失败，请检查密钥和 Obsidian 密钥存储','Save failed. Check your key and Obsidian secret storage.'))}
+      }
+      actions.addButton(c=>{c.setButtonText(label('保存','Save'));c.setCta?.();c.onClick(()=>save(false))})
+      actions.addButton(c=>c.setButtonText(label('测试连接','Test')).onClick(async()=>{
+        c.buttonEl.disabled=true
+        try{
+          const key=secret.getValue().trim()||(hasSavedKey?cfg.key:'')
+          if(!key)throw Error(label('请先填写 API Key','Please enter an API key first'))
+          const packet=validateMathAiPacket({provider:'vision',url:vendor.url,model:modelId,key})
+          const {tex,ms}=await testMathAiConfig({...packet.cfg,key:packet.key})
+          new Notice(label('连接正常 · 识别结果：'+tex+'（'+ms+' ms）','Connected · Result: '+tex+' ('+ms+' ms)'),6000)
+        }catch(e){
+          const msg=String(e?.message||'').replace(/[\r\n]+/g,' ').slice(0,120)
+          new Notice(label('测试失败 · '+(msg||'请检查 API Key 或网络代理'),'Test failed · '+(msg||'Check API key or network.')),8000)
+        }finally{c.buttonEl.disabled=false}
+      }))
+      let pushBtn
+      actions.addButton(c=>{
+        pushBtn=c.onClick(()=>{
+          const saved=loadMathAiConfig(p)
+          if(saved)p.session?.pushMathAiConfig(saved)
+        })
+      })
+      if(cfg)actions.addButton(c=>c.setButtonText(label('清除','Clear')).onClick(()=>save(true)))
+      const updatePush=()=>{
+        const saved=loadMathAiConfig(p),paired=!!p.session?.paired
+        const peer=paired?peerLabel(p.session,label):''
+        pushBtn.setButtonText(paired?label('同步到 '+peer,'Sync to '+peer):label('同步到对端','Sync to device'))
+        pushBtn.buttonEl.disabled=!saved||!paired
+        actions.setDesc(paired&&saved?
+          label('已连接 '+peer+'，点击「同步到 '+peer+'」即可加密推送配置与密钥（不写入仓库）。','Connected to '+peer+'. Tap Sync to send settings over the encrypted link.'):
+          label('保存后点「测试连接」验证；连接已配对设备后可一键加密推送配置。','Test after saving; connect a paired device to sync settings securely.'))
+      }
+      p.refreshMathAiStatus=updatePush
+      updatePush()
+    }
+    render()
   }
   renderDevices(el){
     const p=this.plugin,{tr:label}=settingsLocale(p)
@@ -405,18 +587,10 @@ class SketchleafSettings extends PluginSettingTab {
         label('两端打开同一仓库，连接可互通的局域网后扫码。','Scan on the same local network with the same vault open.'))
       device.settingEl.dataset.conn=session?.paired?'connected':active?'connecting':paired?'offline':'unpaired'
       device.setDesc(retired?retiredHelp(label):mode?state+' · '+(mode.lan?label('局域网直连','Local network'):label('Cloudflare Worker（Beta 实验功能）','Cloudflare Worker (Beta)')):state)
+      p.refreshMathAiStatus?.()
+      p.refreshOverview?.()
     }
     p.refreshSession()
-    const maintenance=section('自检与重置','Diagnostics and reset')
-    const utility=(cn,en,desc,help)=>new Setting(maintenance).setName(label(cn,en)).setDesc(label(desc,help))
-    utility('恢复默认设置','Restore defaults','保留笔迹、单张画板纸张和联网偏好。','Keep drawings, paper overrides and connection preferences.').addButton(c=>c.setButtonText(label('恢复默认','Reset')).onClick(async()=>{
-      await p.update({...defaults,live:p.options.live})
-      this.refreshControls()
-    }))
-    utility('画板功能自检','Run diagnostics','使用临时画板测试绘图和本机双向连接。','Tests a temporary board and two local peers.').addButton(c=>c.setButtonText(label('运行自检','Run checks')).onClick(async()=>{
-      c.setDisabled(true)
-      try{await p.runDiagnostics()}finally{c.setDisabled(false)}
-    }))
   }
 }
 module.exports=class Sketchleaf extends Plugin {
@@ -424,22 +598,23 @@ module.exports=class Sketchleaf extends Plugin {
   updateStatusBar(){
     const el=this.statusBarEl
     if(!el)return
+    const {tr:label}=settingsLocale(this)
     const session=this.session,active=!!session||!!this.link,paired=!!this.device
     const show=!!this.options?.live&&(active||paired)
     el.hidden=!show
     if(!show)return
     const state=session?.paired?'connected':active?'connecting':'offline'
     el.dataset.conn=state
-    const peer=peerLabel(session)
-    const text=state==='connected'?tr('Sketchleaf · 已连接 '+peer,'Sketchleaf · '+peer):
-      state==='connecting'?tr('Sketchleaf · 连接中…','Sketchleaf · Connecting…'):
-      tr('Sketchleaf · 未连接','Sketchleaf · Offline')
+    const peer=peerLabel(session,label)
+    const text=state==='connected'?label('Sketchleaf · 已连接 '+peer,'Sketchleaf · '+peer):
+      state==='connecting'?label('Sketchleaf · 连接中…','Sketchleaf · Connecting…'):
+      label('Sketchleaf · 未连接','Sketchleaf · Offline')
     el.textContent=''
     el.createEl('span',{cls:'ii-status-dot'})
     el.createEl('span').textContent=text
-    el.title=retiredPair(this.device)?retiredHelp(tr):state==='connected'?tr('已连接 '+peerDetail(session)+' · 点击管理或断开','Connected to '+peerDetail(session)+' · Click to manage'):
-      state==='connecting'?(this.link?.status||tr('正在连接…','Connecting…')):
-      tr('已配对（未连接）· 点击重连或管理','Paired (offline) · Click to reconnect')
+    el.title=retiredPair(this.device)?retiredHelp(label):state==='connected'?label('已连接 '+peerDetail(session,label)+' · 点击管理或断开','Connected to '+peerDetail(session,label)+' · Click to manage'):
+      state==='connecting'?(this.link?.statusFor?.(label)||this.link?.status||label('正在连接…','Connecting…')):
+      label('已配对（未连接）· 点击重连或管理','Paired (offline) · Click to reconnect')
   }
   showConnectionMenu(e){
     const Menu=require('obsidian').Menu
@@ -448,27 +623,28 @@ module.exports=class Sketchleaf extends Plugin {
       else if(this.device)connectDevice(this,this.device)
       return
     }
+    const {tr:label}=settingsLocale(this)
     const menu=new Menu()
     const session=this.session,active=!!session||!!this.link,paired=!!this.device
-    const summary=retiredPair(this.device)?tr('旧配对方式已停用','Pairing method retired'):session?.paired?tr('已连接：'+peerDetail(session),'Connected: '+peerDetail(session)):
-      active?(this.link?.status||tr('正在连接…','Connecting…')):
-      paired?tr('已配对 · 当前未连接','Paired · Offline'):tr('未配对设备','Not paired')
+    const summary=retiredPair(this.device)?label('旧配对方式已停用','Pairing method retired'):session?.paired?label('已连接：'+peerDetail(session,label),'Connected: '+peerDetail(session,label)):
+      active?(this.link?.statusFor?.(label)||this.link?.status||label('正在连接…','Connecting…')):
+      paired?label('已配对 · 当前未连接','Paired · Offline'):label('未配对设备','Not paired')
     menu.addItem(item=>item.setTitle(summary).setDisabled(true))
     menu.addSeparator()
     if(session?.paired){
-      if(session.sender&&!this.companion)menu.addItem(item=>item.setTitle(tr('进入伴随模式','Start companion')).setIcon('tablet').onClick(()=>session.accompany()))
-      menu.addItem(item=>item.setTitle(tr('断开连接（两端同时断开）','Disconnect both devices')).setIcon('unplug').onClick(()=>disconnect(this)))
+      if(session.sender&&!this.companion)menu.addItem(item=>item.setTitle(label('进入伴随模式','Start companion')).setIcon('tablet').onClick(()=>session.accompany()))
+      menu.addItem(item=>item.setTitle(label('断开连接（两端同时断开）','Disconnect both devices')).setIcon('unplug').onClick(()=>disconnect(this)))
     }else if(active){
-      menu.addItem(item=>item.setTitle(tr('取消连接','Cancel connection')).setIcon('x').onClick(()=>disconnect(this)))
+      menu.addItem(item=>item.setTitle(label('取消连接','Cancel connection')).setIcon('x').onClick(()=>disconnect(this)))
     }else if(paired){
-      if(!retiredPair(this.device))menu.addItem(item=>item.setTitle(tr('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
+      if(!retiredPair(this.device))menu.addItem(item=>item.setTitle(label('重新连接','Reconnect')).setIcon('link').onClick(()=>connectDevice(this,this.device)))
     }else{
-      menu.addItem(item=>item.setTitle(tr('显示配对二维码','Show pairing QR')).setIcon('qr-code').onClick(()=>deviceDialog(this)))
+      menu.addItem(item=>item.setTitle(label('显示配对二维码','Show pairing QR')).setIcon('qr-code').onClick(()=>deviceDialog(this)))
     }
-    if(paired)menu.addItem(item=>item.setTitle(tr('移除配对','Forget device')).setIcon('trash-2').onClick(()=>disconnect(this,true)))
-    menu.addItem(item=>item.setTitle(tr('打开 Sketchleaf 设置','Open Sketchleaf settings')).setIcon('settings').onClick(()=>{
+    if(paired)menu.addItem(item=>item.setTitle(label('移除配对','Forget device')).setIcon('trash-2').onClick(()=>disconnect(this,true)))
+    menu.addItem(item=>item.setTitle(label('打开 Sketchleaf 设置','Open Sketchleaf settings')).setIcon('settings').onClick(()=>{
       const settings=this.app.setting
-      if(!settings?.open||!settings.openTabById)return new Notice(tr('请打开设置 → Sketchleaf','Go to Settings → Sketchleaf'))
+      if(!settings?.open||!settings.openTabById)return new Notice(label('请打开设置 → Sketchleaf','Go to Settings → Sketchleaf'))
       settings.open()
       settings.openTabById(this.manifest.id)
     }))
@@ -497,6 +673,7 @@ module.exports=class Sketchleaf extends Plugin {
   }
   onunload(){
     for(const b of this.boards.values())if(b.inkTimer)b.sync()
+    this.mathAiDialog?.close()
     disconnect(this)
     this.companion?.close()
   }
@@ -520,7 +697,7 @@ module.exports=class Sketchleaf extends Plugin {
     this.registerObsidianProtocolHandler?.('sketchleaf-pair',args=>{if(args.lan===undefined)deviceDialog(this,args)})
     this.registerObsidianProtocolHandler?.('sketchleaf-lan',args=>{
       if(validLan(args.lan)&&isSecret(args.key))deviceDialog(this,args)
-      else new Notice(tr('无效的局域网二维码','Invalid LAN QR code'))
+      else new Notice(settingsLocale(this).tr('无效的局域网二维码','Invalid LAN QR code'))
     })
     if(this.options.live&&this.device?.auto)connectDevice(this,this.device)
     this.addSettingTab(new SketchleafSettings(this))

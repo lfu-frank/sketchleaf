@@ -1,5 +1,234 @@
 # Changelog
 
+## 0.53.0 — Handwritten formulas and faster diagram editing
+
+- Select handwritten math and convert it to editable LaTeX with Gemini, Qwen or OpenAI. Review the result and rewrite individual symbols on iPad.
+- Choose a model and test your own API key in **LaTeX handwriting recognition**. Recognition sends handwriting to your provider and may incur charges. Sharing settings with a paired device also sends the key and requires confirmation to save.
+- Search 14 diagram templates, add a connected shape with **+**, and route arrows vertically or horizontally.
+- Try Cornell paper or export just the selected objects as PNG or SVG.
+
+Update both devices for the new tools. Tap **Done** on each device and wait for saves before upgrading. Your usual vault sync still handles notes and saved SVGs.
+
+## Implementation notes for 0.53.0
+
+- **Miro-style Quick-Add `+` node triggers on Desktop & Pad (`src/panel.js`, `src/panel-render.js`)**:
+  - Selecting any unlocked 4-port node now displays four crisp outer **`+`** triggers around the selection frame. **Click** any `+` to instantly spawn an equal-sized sibling/child node spaced `88px` in that direction (inheriting shape, color, fill, corner radius, and dash style) connected with an arrow; **drag** from any `+` to seamlessly route a free connector or place a linked node anywhere.
+- **Vertical & horizontal orthogonal step routing (`src/geometry.js`, `src/panel.js`)**:
+  - Added vertical step routing (**`stepV` / 纵阶梯折线**) with lossless 4-point SVG polyline round-trip and centered edge labels, plus automatic `stepV` selection when dragging a step connector from a top or bottom port.
+- **Cornell Notes paper & searchable 14-template library (`src/geometry.js`, `src/templates.js`, `src/panel.js`, `src/plugin.js`)**:
+  - Added **Cornell Notes (`康奈尔`)** paper (`paper = 4`, keeping existing `0–3` indices intact) featuring a top header band, classic left cue-column vertical divider, and infinite ruled main note lines adapted for both light and dark canvases.
+  - Added live bilingual keyword search to the **Diagram templates** dialog plus a new **Notes & frames (`笔记与框架`)** category and 4 templates (**Mind map**, **2×2 matrix**, **Cornell notes frame**, and **Layered architecture** — 14 built-in templates total).
+- **Visual floating selection bar & Selection-only export (`src/panel.js`, `src/panel-render.js`, `styles.css`)**:
+  - Replaced raw native `<select>` dropdowns for Fill Color and Corner Radius inside the floating selection bar with 1-tap visual **fill swatches** and **corner-radius pills (`直 / 圆 / 囊`)** across Desktop and Pad.
+  - Added **Selection only (`仅导出选区`)** to the Export dialog (PNG 1×/2×/3× & SVG copy/download) plus an **Export selection (`导出选区为图片`)** right-click context menu shortcut.
+  - Upgraded LaTeX formula corner-handle and scale resizing to recompute exact bounding dimensions with `measureMath`.
+- **Architecture modularization (`build.cjs`, `src/panel.js`, `src/math-studio.js`, `src/panel-render.js`)**:
+  - Split the 4,344-line `src/panel.js` cleanly into 3 focused modules (`src/panel.js` controller, `src/math-studio.js` Formula Studio modal, and `src/panel-render.js` dual-layer rendering, minimap & export) compiled seamlessly into `main.js`.
+
+## 0.52.4 — Reliable stroke-invariant local character recognition & live preview in Formula Studio patch mode
+
+- **Stroke-count-, stroke-order-, and aspect-ratio-invariant local recognizer (`src/math.js`)**:
+  - Replaced the brittle stroke-count-coupled matcher in `guessLocalMathChar` with a fast **16×16 blurred raster cosine similarity** matcher featuring semi-anisotropic aspect normalization (keeping extreme bars like `-`/`1` isotropic), so real human handwriting — including 2-stroke `a/b/d/h/n/p/r/u`, tall-skinny or wide-flat proportions, 3-o'clock/9-o'clock `o`/`0`, print/cursive `a` & `y`, tilted `-`, uppercase `B/C/D/G/P/R`, and letters accompanied by an accidental micro-dot — reliably produces instant 1-tap zero-AI candidates.
+- **1:1 HiDPI formula canvas sizing, live 220 ms preview & above-the-fold layout (`src/panel.js`, `styles.css`)**:
+  - Dynamically synced `padCanvas` backing dimensions (`padW × padH`) 1:1 with its live CSS pixel box (`syncPadSize()`), eliminating the `1.35×–2.0×` coordinate/aspect distortion across compact patch mode, split-screen, and portrait viewports.
+  - Added a 220 ms live debounce refresh in `appendPadPoint` that reads uncommitted `padActive.stroke` (and unlocks action buttons if iPadOS WebKit drops `pointerup`), so single-character local candidates always show up immediately without requiring an extra lift or AI call.
+  - Compacted the rewrite pad in Local Patch Mode (`height: 184px`) so the Formula Preview, patch actions, rewrite pad, and **Local (no AI)** preview strip stay comfortably visible above the fold on iPad screens.
+
+## 0.52.3 — Fixed false `. ,` local preview appearing before writing in Formula Studio patch mode
+
+- **Fixed false punctuation preview before writing (`src/math.js`, `src/panel.js`)**:
+  - Blocked `padCanvas` input while circling on `previewCanvas`, cleared pending `padActive` / `padFingerPan` when entering or exiting patch mode, and ignored Apple Pencil hover residual pressure (`<= 0.03` or within `140 ms` of entering patch mode) so circling near the bottom of the preview card can never bleed a ghost dot onto the rewrite pad.
+  - Filtered `< 6px` accidental micro-dots in both `guessLocalMathChar` and `updateLocalPreview` so the local preview bar stays cleanly hidden until real handwriting begins (while adding a real curved `,` stroke template for intentional commas).
+
+## 0.52.2 — Upgraded built-in diagnostics & comprehensive test hardening (Obsidian Mobile CSS, MathJax 3 SVG, 45-symbol local benchmark & LAN suite)
+
+- **Upgraded in-app diagnostics (`src/plugin.js`)**:
+  - Expanded **Run diagnostics (`画板功能自检`)** inside Obsidian Settings to also verify LaTeX curly braces & multi-line parallel layout, local partial delete/insert, zero-AI single-character recognition (`guessLocalMathChar`), Formula Studio insert, and automatic return to Select (pointer) mode.
+- **Hardened automated test coverage (`test.cjs`, `test-math.cjs`, `package.json`)**:
+  - Added realistic Obsidian Desktop & Mobile (`.is-mobile button:not(.clickable-icon)`) host CSS simulation and multi-viewport (`390px`, `768px`, `1024px`) responsive overflow, button box-shadow, and hidden-control leak checks.
+  - Added MathJax 3 + `#MJX-SVG-global-cache` SVG glyph inlining, Chromium data-URI decode, `\begin{gathered}` multi-line wrapping, and hit-box alignment integration tests.
+  - Added a 45-symbol noisy handwriting benchmark (with reversed strokes and swapped stroke order) + complex expression rejection checks for `guessLocalMathChar`, plus Formula Studio `Before` local zero-AI insert, full-delete undo, and iPadOS `TouchEvent(stylus)` fallback tests.
+  - Added `npm run test:full` script running the full Playwright + real LAN HTTP authentication & WebRTC suite (`SKETCHLEAF_TEST_LAN=1`).
+
+## 0.52.1 — Pointer-like Formula mode (no stray drawing, auto-return to Select) & instant zero-AI local character preview in local patch mode
+
+- **Pointer-like Formula mode (`src/panel.js`)**:
+  - Fixed a bug where dragging on the canvas in `math` mode fell through to live freehand drawing before opening the dialog; `math` mode now uses the standard pointer cursor and behaves like pointer/text mode (dragging an existing formula moves it, tapping opens Formula Studio, never drawing stray strokes on paper).
+  - After inserting or closing a formula in Formula Studio, Sketchleaf now automatically returns to **Select (pointer) mode** with the new formula selected so you can immediately reposition or resize it.
+- **Instant zero-AI local character recognition preview during local Replace / Insert (`src/math.js`, `src/panel.js`, `styles.css`)**:
+  - Added a fast, zero-dependency multi-stroke template matcher (`guessLocalMathChar`) recognizing handwritten digits (`0–9`), math letters (`a–z`, common uppercase), operators (`+`, `-`, `=`, `<`, `>`, `(`, `)`, `/`, `×`, `±`, `≤`, `≥`, `≠`), and common Greek symbols (`α`, `β`, `π`, `θ`, `λ`, `Δ`, `∞`).
+  - When writing in local Replace / Insert Before / Insert After mode, a sleek **Local (no AI)** preview strip appears right below the canvas with ranked 1-tap candidate chips — tap the matched letter/symbol to apply it instantaneously with **zero LLM call and zero latency**, or tap **`✦ Replace part` / `✦ Insert`** for complex expressions.
+
+## 0.52.0 — Formula circle-to-delete & insert, streamlined Gemini / Qwen / OpenAI AI settings & redesigned Settings layout
+
+- **Full local circle operations in Formula Studio: Replace, Delete & Insert (`src/math.js`, `src/panel.js`, `styles.css`)**:
+  - Circling any element on the Formula Preview Card now offers **`[Replace | Before | After]`** plus one-tap **`Delete part` (`删除选中`)** — delete runs instantly with zero AI call (and cleans up dangling `^{}` / `_{}` wrappers like `x^{2}` → `x`), while **Before / After** draws a crisp blue insertion caret `|` so you can handwrite missing terms and tap **`✦ Insert before` / `✦ Insert after`**.
+  - Tapping the blank left or right edge of the preview card places an insertion caret directly at the start or end of the formula for effortless appending.
+  - Every replace, delete, and insert pushes onto the non-overlapping **Before (`改前`)** comparison strip with multi-step **Undo (`撤销`)**.
+- **Streamlined 3-provider AI Settings with auto-switched endpoints & filled API Key placeholder (`src/math.js`, `src/plugin.js`, `styles.css`)**:
+  - Removed duplicate service/preset/model/URL fields and replaced them with a clean 3-field card: **AI provider** (**Google Gemini**, **Alibaba Qwen / DashScope**, **OpenAI** — endpoint switches automatically), **Model** (curated cost-effective vision models: `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `qwen3.5-flash`, `qwen3-vl-plus`, `qwen-vl-max`, `gpt-5.4-nano`, `gpt-5.4-mini`, `gpt-4o-mini`, with proper `max_completion_tokens` handling for GPT-5.x), and **API Key**.
+  - Once saved, the API Key field clearly indicates its filled state with a masked placeholder (**`••••••••••••••••（已填充，留空保留）`**), subtle green border, and **`已填充`** badge without ever exposing the raw secret.
+- **Redesigned Settings layout (`src/plugin.js`, `styles.css`)**:
+  - Added a compact top status overview banner (version, active Desktop/Tablet mode, AI readiness pill, and cross-device sync status pill), elevated AI recognition into a directly visible card, merged Board defaults & Drawing into a cohesive section, and separated **Maintenance & diagnostics** cleanly from **Devices**.
+
+## 0.51.1 — Unified Formula Studio: exclusive tool highlight, zero blank boxes, non-overlapping parallel equations & clean Rewrite Pad
+
+- **Exclusive `∑` tool highlight on Pad (`src/panel.js`)**:
+  - Tapping **`∑`** on Pad now cleanly switches the active tool state to `math`, immediately clearing any previously highlighted tool (`Pen`, `Highlighter`, `Eraser`, `Shapes`, `Select`) and hiding the pen/eraser quick slots.
+- **Eliminated blank boxes & Obsidian mobile button override artifacts (`src/panel.js`, `styles.css`)**:
+  - Raised Formula Studio & Pad Text modal button selector specificity (`dialog.ii-dialog.ii-math-dialog …`) above Obsidian Mobile's `.is-mobile button:not(.clickable-icon)` defaults, stripped stray `box-shadow`, and added cascade-clean `[hidden]` overrides so hidden controls never leak onto the screen.
+  - Hidden the empty top Formula Preview card on Pad until a formula exists, giving a clean, spacious `296px` handwriting canvas on open instead of two stacked empty boxes.
+- **Fixed ghost-overlap & multi-line parallel equations (`src/math.js`, `src/panel.js`)**:
+  - Added a strict `dry` pass to `layoutMathNode` / `collectMathHits` so hit-box collection never paints a duplicate unscaled ghost formula onto the preview canvas, and aligned hit boxes directly to the actual MathJax / native rendered bounds.
+  - Added native multi-line `stack` layout for top-level `\\`, `\n`, `\newline`, and split `$...$\n$...$` blocks, fixed matrix vertical row height (`rowAsc + rowDesc`), wrapped multi-line top-level equations in `\begin{gathered}` for MathJax 3, and dynamically expanded preview height (`108 → 152px`) so parallel equations never overlap.
+- **Unified single-entry circle-to-rewrite & synchronized Rewrite Pad (`src/panel.js`, `styles.css`)**:
+  - Removed the duplicate bottom canvas `Patch` (`圈改`) tool — **circling directly on the top Interactive Formula Preview card** is now the single, AST-accurate entry point for partial rewrites.
+  - Added a dedicated, non-overlapping **Before (`改前`)** mini-preview comparison strip right below the live formula with one-tap **Undo patch (`撤销替换`)**.
+  - After AI recognition succeeds, original handwriting is archived cleanly (still available via one-tap **Original ink (`原笔迹`)** restore or **Insert ink (`插入手写`)**) and the bottom canvas transitions into a fresh **Rewrite Pad**, eliminating the mismatch where stale un-patched handwriting reappeared under a patched formula.
+
+## 0.51.0 — Formula Studio: infinite 1-finger panned canvas, zero-keyboard circle-to-rewrite & partial AI replace
+
+- **Fixed Eraser moving canvas & upgraded to camera-panned infinite formula canvas (`src/panel.js`, `styles.css`)**:
+  - Replaced the native scrollable canvas container with a camera-transformed infinite dot-grid viewport (`padPanX, padPanY`, `touch-action: none`) so erasing with Apple Pencil **never moves the canvas**.
+  - Enforced strict input separation: **1 finger (`touch`)** smoothly pans the infinite formula canvas in any direction (with a floating **Center (`回到笔迹`)** pill when panned away), while **Apple Pencil (`pen`/`stylus`)** strictly draws, erases, or circles without moving the canvas, and gently auto-advances the camera when writing near the right/bottom edge.
+- **Zero-keyboard local circle-to-rewrite & partial AI replacement (`src/math.js`, `src/panel.js`)**:
+  - Upgraded `parseLatexAst` and `layoutMathNode` to track exact source offsets and bounding hit boxes (`collectMathHits`, `pickMathPatchRange`, `spliceMathLatex`).
+  - Circle any term, numerator, denominator, exponent, or symbol directly on the interactive **Formula Preview Card** (or circle strokes on the canvas with **`Patch` (`圈改`)**) using Apple Pencil → snaps cleanly to a syntactically balanced LaTeX subexpression, opens a focused local rewrite sheet, sends **only the rewritten fragment** to AI, and surgically splices it back into the full formula with 1-tap **Undo patch (`撤销替换`)** — completely keyboard-free.
+- **Elevated Formula Studio visual design (`src/panel.js`, `styles.css`)**:
+  - Redesigned the modal with a clean header (model badge + discreet **`⌨`** keyboard-fallback toggle + close icon), top interactive Preview Stage card, infinite dot-grid Studio Canvas with floating HUD, segmented **`[Pen | Erase | Patch]`** pill, icon history controls, glowing primary **`✦ AI to LaTeX` / `✦ Replace part`** button, and streamlined footer (`Color dots`, `S/M/L/XL`, `Insert ink`, `Insert formula`).
+
+## 0.50.1 — LaTeX curly braces & cases rendering, infinitely expandable Pad formula canvas & Apple Pencil smart tap
+
+- **Fixed LaTeX curly braces, `\begin{cases}`, matrices & MathJax SVG rendering (`src/math.js`)**:
+  - Fixed MathJax 3 `data:image/svg+xml` export by adding `xmlns:xlink` and inlining referenced `#MJX-...` glyphs from Obsidian's `#MJX-SVG-global-cache` `<defs>` so stretchy delimiters render cleanly.
+  - Upgraded the native LaTeX AST & Canvas layout engine to draw smooth curved vector curly braces (`\left\{ ... \right\}`, `\lbrace`/`\rbrace`), `\begin{cases}` / `\begin{pmatrix}` / `\begin{bmatrix}` / `\begin{Bmatrix}` / `\begin{aligned}`, `\underbrace` / `\overbrace`, and `\mathbb{R/Z/N/Q/C}`.
+  - Raised OCR image resolution up to `1024px` for long equations.
+- **Infinitely expandable formula handwriting canvas & direct keyboard refinement (`src/panel.js`, `styles.css`)**:
+  - Enlarged Pad's formula dialog (`min(860px, 96vw)`) and placed the handwriting canvas inside a scrollable container that **auto-expands horizontally and vertically** as you write near the edges, plus explicit **`+W` (`+加宽`) / `+H` (`+加高`)** buttons and 1-finger scrolling while Apple Pencil writes.
+  - Kept the LaTeX `<textarea>` and a sleek single-row chip strip directly visible below the preview on Pad so keyboard refinement is always 1 tap away.
+- **Improved Pad Apple Pencil Pen ↔ Select interaction (`src/panel.js`, `styles.css`)**:
+  - Quick Apple Pencil taps (`< 6px`) on an existing formula, text box, shape, or distant object while in Pen/Highlighter mode now **select the object** (and tapping an already-selected text/formula opens its editor) instead of leaving an accidental stray dot; tapping blank canvas while a selection is active cleanly **dismisses the selection** without drawing a stray dot.
+  - Added a 1-tap **`Pen ↔ Select`** mode indicator & toggle pill directly in full-screen Pad's bottom-right navigation bar.
+
+## 0.50.0 — True Desktop vs. Pad UX specialization
+
+- **Device-tailored LaTeX formula dialog (`src/panel.js`, `styles.css`)**:
+  - **Pad (handwriting-first)**: Larger `224px` Apple Pencil scratchpad, direct color dots & S/M/L/XL size pills (zero native dropdowns), and raw LaTeX code/chips collapsed by default inside **"Edit LaTeX code / symbols"** so virtual keyboards never pop up unexpectedly.
+  - **Desktop (mouse & keyboard)**: Categorized 4-tab symbol & common template palette (**Basic**, **Calculus & Greek**, **CS & Logic**, **Templates** like quadratic/Pythagorean/Bayes/Master Theorem), direct color dots & size pills, and visible `⌘↵` / `Ctrl+↵` shortcut hint.
+- **Pad touch ergonomics & de-dropdown pass (`src/panel.js`, `styles.css`)**:
+  - Add a one-tap **Edit (`pencil`)** button directly on the floating selection bar for formulas, text boxes, shapes, and labeled connectors (no finicky double-tap required).
+  - Replace Pad selection bar stroke-width & font-size `<select>` dropdowns with 1-tap `Thin / Med / Thick` and `A− / A+` pills, hide low-frequency "Save template" from Pad's selection bar, and make the bar smoothly scrollable on narrow screens.
+  - Redesign Pad's modal text editor with an iOS-style top-aligned header (`Cancel · Text · Save`) + direct color dots & size pills so the Save button stays clearly visible above the iPadOS keyboard.
+  - Add a 1-tap **Fountain / Ballpoint** toggle chip right inside full-screen Pad's top quick slot bar when using the Pen tool.
+- **Streamlined Desktop left rail, top bar & keyboard shortcuts (`src/panel.js`, `src/input.js`, `styles.css`)**:
+  - Slim Desktop's left rail to 14 high-frequency core tools (removing stylus-only/redundant `lasso`, `auto`, `connect` from the rail while preserving the `L` hotkey) so all tools fit on 13" laptops without vertical scrolling.
+  - Replace cyclic single-button width toggle and text fill `<select>` with direct 3-level width buttons and visual fill-color dots on Desktop's top bar, and hide Pad-only Pen Style / Favorite Pens clutter on Desktop.
+  - Add **`1`–`4`** number hotkeys on Desktop to instantly switch ink/highlighter color (or recolor the active selection).
+
+## 0.49.1 — Smooth continuous Apple Pencil formula ink, dual insert choice & top quick bar fixes
+
+- **Continuous Apple Pencil writing inside the formula scratchpad (`src/panel.js`, `styles.css`)**:
+  - Ported the main canvas's iPadOS WebKit continuity engine to `.ii-math-pad`: non-passive `touchstart`/`touchmove` blocking to stop scroll/Scribble hijacking, stylus `TouchEvent` fallback, automatic recovery from dropped `pointerdown`/`pointerup`, committing (never discarding) strokes on `pointercancel`, and incremental segment rendering for silky rapid letter-by-letter writing.
+- **Free choice between AI LaTeX and direct handwriting (`src/panel.js`)**:
+  - After writing in the formula scratchpad, freely choose either **AI to LaTeX (`AI 识别`) → Insert LaTeX (`插入 LaTeX`)** or **Insert handwriting (`插入手写`)** directly as grouped editable vector strokes on the canvas.
+- **Fixed full-screen Pad top quick bar & selection bar bugs (`styles.css`, `src/panel.js`)**:
+  - Fixed CSS specificity bug where `.ii-pad-slots[hidden]` failed to hide in Select/Lasso/Text/Path/Zen modes and overlapped path controls.
+  - Fixed swatch/width buttons inside `.ii-pad-slots` being stretched to 46px and colliding with the top-right action capsule on iPad portrait/Split View widths (now compact 36px slots with clean responsive second-row drop under `980px`).
+  - Clear active selection immediately when starting a Pen or Highlighter stroke so the floating selection bar never lingers while drawing.
+
+## 0.49.0 — Pad one-tap handwritten LaTeX scratchpad & sharper OCR ink
+
+- **Streamlined Pad handwritten formula workflow (`src/panel.js`, `styles.css`)**:
+  - Tapping **`∑`** on the Pad toolbar now opens a dedicated **Handwritten Math Scratchpad** immediately (without switching away from your current pen/highlighter tool and without triggering the on-screen keyboard).
+  - Write directly with Apple Pencil (automatic palm rejection ignores stray finger touches once pen input is seen), fix mistakes effortlessly with built-in **Pen / Stroke Eraser / Undo / Redo / Clear**, and tap **Send to AI** (`发送识别`) to convert your strokes into LaTeX via Google Gemini or any configured AI service.
+  - Supports iterative editing: erase or add strokes and tap **Re-read AI** (`重新识别`), or tweak the LaTeX text and symbol chips directly before tapping **Insert formula** (`插入公式`). Existing formulas can also open **Rewrite by hand** (`手写重写`).
+- **Sharper OCR rendering & transparent AI status (`src/math.js`, `src/panel.js`)**:
+  - Render OCR strokes with smooth quadratic Bezier curves, generous padding, and consistent readable stroke weight (`>= 3.2px` at 768px scale, crisp dots for `.` and `i`) so vision models no longer miss thin minus signs or decimal points.
+  - Display the responding AI model name and latency (e.g. `gemini-3.5-flash-lite · 580 ms`) directly in the dialog status bar upon completion.
+
+## 0.48.1 — Active Gemini 3.5/3.8 presets, connection test & clear API error reporting
+
+- **Updated Google Gemini presets (`src/math.js`)**: Switch presets from legacy `gemini-2.5-*` models to active **`gemini-3.5-flash-lite`** and **`gemini-3.8-flash`**, remove `reasoning_effort: "none"` (which Gemini 3.x rejects with HTTP 400), and raise `max_tokens` to `1024`.
+- **One-click connection test (`Settings → LaTeX handwriting recognition`)**: Add a **Test** button that sends a tiny synthetic `1 + 1` stroke to verify endpoint URL, model ID, API key, and network/proxy connectivity before drawing.
+- **Clear API error diagnostics (`src/panel.js`, `src/math.js`)**: Surface the HTTP status and concise provider error message (e.g. `HTTP 400 / 403 / 404 / 429` or truncated output) directly in the Formula dialog instead of a generic failure message.
+
+## 0.48.0 — AI recognition presets, Gemini 2.5 support & encrypted peer config push
+
+- **One-tap Vision service presets (`Settings → LaTeX handwriting recognition`)**:
+  - Pick **Google Gemini (2.5 Flash-Lite / 2.5 Flash)**, **Alibaba DashScope (Qwen3.5-Flash)**, **OpenAI (GPT-4o-mini)**, or **Local Ollama** from a preset dropdown to auto-fill the endpoint URL and model name—just paste your API key and save.
+  - Automatically pass `reasoning_effort: "none"` for Gemini 2.5 Flash models so hidden thinking tokens never exhaust the `max_tokens` budget.
+- **Encrypted peer-to-peer AI config push**:
+  - When two devices are paired and connected (Mac ↔ iPad), send your saved LaTeX recognition settings directly to the connected peer over the existing encrypted WebRTC session—nothing is ever written to vault files.
+  - The receiving device displays an explicit confirmation dialog (showing provider, model/host, and whether a key is included, never revealing the raw key) before saving locally to Obsidian `secretStorage`, and safely blocks sending to older peers (`< 0.48.0`).
+
+## 0.47.3 — AI handwriting recognition
+
+- Remove offline handwriting guesses and fallbacks. Manual LaTeX entry, editing and rendering still work offline.
+- Configure a vision endpoint or Mathpix stroke recognition in a separate settings group. Review results before replacing ink and retry failures without losing strokes.
+
+## 0.47.2 — Offline handwriting recognition
+
+- Estimate symbol size from the selected strokes to keep small exponents and subscripts distinct from dots or stems.
+- Separate closely spaced scripts from their base, recognize more handwritten forms of 2 and 3, and distinguish fraction bars from crossing operators.
+- Render small handwriting at higher resolution for optional Vision OCR. Keep a locally recognized square when the model reads it as a prime, with a button to compare the two results.
+- Add synthetic regression cases covering scale, spacing, stroke direction, pen jitter, decimal points and fractions.
+
+## 0.47.1 — Upgraded handwritten math recognizer & optional Vision AI OCR
+
+- **Much higher offline handwriting recognition accuracy (`src/math.js`)**:
+  - Replace single-stroke 1D matching with a **stroke-order-independent 20×20 Gaussian-blurred raster classifier** + **Union-Find multi-stroke character clustering**, accurately handling 2–3 stroke digits, letters, and Greek symbols (`4`, `5`, `7`, `A`, `E`, `F`, `H`, `T`, `f`, `k`, `t`, `\pi`, `\theta`, `\neq`, `\pm`, `\le`, `\ge`) regardless of stroke direction.
+  - Add one-tap **Alternative candidate chips** (`2 → z`, `5 → S`, etc.) inside the Formula dialog for instant ambiguity swaps.
+- **Optional Vision AI / Local Ollama Math OCR (Settings → AI Math OCR)**:
+  - Opt-in support for any OpenAI-compatible Vision endpoint or **100% local Ollama** (e.g. `qwen2.5vl:7b`) with API key stored in Obsidian `secretStorage`. When configured, handwritten formulas automatically run Vision AI in parallel for textbook-grade LaTeX accuracy while falling back cleanly to the offline engine when disconnected.
+
+## 0.47.0 — Handwritten Math → LaTeX recognition, cleaner desktop eraser & Pad tool ergonomics
+
+- **Handwritten Math → LaTeX recognition & crisp formula rendering (`src/math.js`)**:
+  - Circle or select handwritten math strokes and tap **`∑` (Convert to LaTeX)** on the floating selection bar or desktop right-click menu to recognize fractions (`\frac{...}{...}`), square roots (`\sqrt{...}`), superscripts/subscripts (`^{}`, `_{}`), sums/integrals, operators (`+`, `-`, `=`, `\neq`, `\le`, `\ge`, `\pm`, `\to`), digits, and variables offline.
+  - Preview and refine formulas in a live **LaTeX Formula dialog** with quick symbol chips (`a/b`, `√`, `x²`, `xᵢ`, `∑`, `∫`, `lim`, Greek letters, complexity `O(n \log n)`), or insert formulas directly with the **`∑`** (`M`) tool.
+  - Render formulas using Obsidian's built-in MathJax 3 (with an instant zero-dependency structured math layout fallback for fraction bars, radicals, scripts, and big operators) and persist cleanly in standard SVG via `data-latex` with readable Unicode `<tspan>` fallback.
+- **Desktop toolbar cleanup**:
+  - Remove Partial Eraser (`cut`) and its `X` hotkey from desktop mode while keeping full Stroke / Partial / Highlighter-only eraser controls on Pad.
+- **Pad tool ordering & sticky tool behavior**:
+  - Move **Select** (and **Lasso**) to the front of the Pad tool rail (`#1` / `#2`) for quicker access and consistency with desktop mode.
+  - Stop Pad tools from auto-switching after use or when a finger lightly taps an object while drawing, highlighting, erasing, or inserting shapes/formulas.
+
+## 0.46.0 — Miro desktop controls & Pad fountain/ballpoint ergonomics
+
+- **Desktop Miro workspace upgrades**:
+  - Add a **right-click context menu** on both objects (Edit label, Copy, Cut, Duplicate, Group/Ungroup, Layer front/back, Lock/Unlock, Save template, Delete) and blank canvas (Paste, New sticky note, New text, Fit all, Reset 100%, Theme, Export), while preserving right-drag panning.
+  - Support **double-clicking blank canvas** in Select mode to drop an inline text box immediately.
+  - Add **Crossing marquee selection**: dragging right-to-left shows a green dashed box and selects any unlocked object touched by the box, while left-to-right retains exact enclosed selection.
+  - Add **Object Lock / Unlock** (`⇧⌘/Ctrl + L`, floating selection bar, or right-click menu), persisted in SVG via `data-lock="1"` and synced across devices; locked items stay selectable for unlocking while ignoring moves, resizes, erasers, and marquee drags.
+  - Add desktop zoom shortcuts: `⌘/Ctrl + 0` (100%), `⌘/Ctrl + 1` (Fit all), and `⌘/Ctrl + +/-`.
+- **Pad note-taking upgrades**:
+  - Add **Fountain pen vs. Ballpoint pen** stroke style switcher (`[Fountain | Ballpoint]`) in the Pen style bar: Fountain delivers expressive pressure tapering while Ballpoint draws uniform silky Bezier strokes.
+  - Upgrade **Lasso selection** to forgiving `>= 75%` point enclosure for handwriting strokes and expose Stroke Width and Lock controls in the Pad floating selection bar.
+  - Add a subtle bottom-right **Pad View HUD pill** showing live zoom `%` (tap to toggle Fit all / 100%) and a one-tap **Extend writing space down** button.
+
+## 0.45.1 — Smooth native SVG ellipses & IT learning diagram templates
+
+- **Mathematically smooth circles, ovals & curved arrows**:
+  - Save circles and ovals as native SVG `<ellipse>` elements and render them with native Canvas 2D `ctx.ellipse()` (on canvas and HD PNG exports) with 0.1px canonical geometry, eliminating integer-polyline jaggedness at every zoom level.
+  - Smooth curved arrows (`arc` / `reverse`) with quadratic Bezier rendering on canvas while preserving crisp arrowhead tips.
+- **IT & CS learning diagram templates** (`src/templates.js`):
+  - Expand built-in templates to 10 editable IT diagrams with category filter tabs (`All`, `Data structures`, `Systems & flow`): **Linked list**, **Binary tree** (upgraded circular nodes), **Array & pointers (sliding window)**, **Stack & queue**, **Hash table (chaining)**, **FSM / directed graph** (with edge labels), **Flowchart** (upgraded with Diamond decision & Yes/No edge labels), **Web architecture**, **Sequence diagram**, and **Process memory layout**.
+
+## 0.45.0 — Miro-style rapid diagramming & GoodNotes-style Pad ergonomics
+
+- **Miro desktop rapid diagramming**:
+  - Drag from any hovered shape port into blank canvas space to automatically create a linked same-size child node (with live ghost preview, axis alignment, and atomic undo; hold `Alt` to draw a free arrow only).
+  - Add **Diamond** (`D`) flowchart decision shapes and **Sticky Notes** (`N`, click to drop a warm rounded note and start typing immediately).
+  - Add **Edge Labels**: double-click any line/arrow/curve or press `Enter` when selected to add a label centered on the connector with a clean canvas backdrop pill; edge labels stay centered automatically when connected nodes move, handles drag, or routes change.
+- **Pad note-taking upgrades**:
+  - Add a **top-center quick style & eraser slot capsule** in full-screen Pad mode for one-tap color switching (4 ink/highlighter dots), 3 stroke widths, and instant `[Stroke | Partial | HL only]` eraser controls without opening popovers.
+  - Render **highlighters behind pen ink and text** (and above shape fills) so highlighting never washes out dark handwriting.
+  - Add a **Highlighter-only eraser** toggle (works for both stroke and partial erasing, with an amber hover ring) and dedicated **highlighter hold-to-straighten** (`380ms` hold snaps highlights into crisp straight lines).
+- **Fixes & reliability**:
+  - Cleanly clear local drafts and preserve original Z-order when undoing strokes/deletions in paired draft mode.
+  - Submit local drafts consistently when closing expanded/companion dialogs via `Escape`.
+  - Apply the local Settings language override to the status bar, connection menu, and pairing notices; accept 1-decimal text box coordinates on SVG round-trip; bound long-session sync tracking caches.
+
 ## 0.44.3 — Simplified pairing
 
 **Before upgrading from file-based pairing**, submit your drafts and confirm both devices have saved their edits. After updating, forget the old pairing on both devices and scan a new QR. [Migration and recovery](https://github.com/lfu-frank/sketchleaf/blob/main/docs/guide.md#connection-settings)

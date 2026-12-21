@@ -10,13 +10,23 @@ function isRectShape(l){
   return !!(l&&!l.text&&!l.widths&&!l.marker&&p?.length===5&&p[0][0]===p[4][0]&&p[0][1]===p[4][1]&&
     p[0][1]===p[1][1]&&p[1][0]===p[2][0]&&p[2][1]===p[3][1]&&p[3][0]===p[0][0])
 }
+function isOvalShape(l){
+  const p=l?.points
+  return !!(l&&!l.text&&!l.widths&&!l.marker&&p?.length===81&&p[0][0]===p[80][0]&&p[0][1]===p[80][1])
+}
 function svgLine(l){
+  const lockAttr=l.locked?' data-lock="1"':''
   const fillAttr=l.fill?' fill="'+l.fill+'" fill-opacity="0.85"':''
   if(l.rx&&isRectShape(l)){
     const b=bounds([l]),w=round1(b.right-b.left),h=round1(b.bottom-b.top)
-    if(w>0&&h>0)return '<rect id="s'+l.id+'" x="'+b.left+'" y="'+b.top+'" width="'+w+'" height="'+h+'" rx="'+l.rx+'"'+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+'/>\n'
+    if(w>0&&h>0)return '<rect id="s'+l.id+'"'+lockAttr+' x="'+b.left+'" y="'+b.top+'" width="'+w+'" height="'+h+'" rx="'+l.rx+'"'+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+'/>\n'
   }
-  const base='<polyline id="s'+l.id+'"'+(l.link?' data-link="'+l.link+'"':'')+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.marker?' stroke-opacity="0.42"':'')+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+' points="'+l.points.join(' ')+'"/>\n'
+  if(isOvalShape(l)){
+    const b=bounds([l]),rx=round1((b.right-b.left)/2),ry=round1((b.bottom-b.top)/2)
+    const cx=round1((b.left+b.right)/2),cy=round1((b.top+b.bottom)/2)
+    if(rx>0&&ry>0)return '<ellipse id="s'+l.id+'"'+lockAttr+' cx="'+cx+'" cy="'+cy+'" rx="'+rx+'" ry="'+ry+'"'+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+'/>\n'
+  }
+  const base='<polyline id="s'+l.id+'"'+lockAttr+(l.link?' data-link="'+l.link+'"':'')+fillAttr+' stroke="'+l.color+'" stroke-width="'+l.width+'"'+(l.marker?' stroke-opacity="0.42"':'')+(l.dash?' stroke-dasharray="'+dashPatterns[l.dash].join(',')+'"':'')+' points="'+l.points.join(' ')+'"/>\n'
   if(!l.widths)return base
   return '<g visibility="hidden" data-widths="'+l.widths.join(',')+'">'+base+'</g>\n'+
     l.points.slice(1).map((pt,i)=>'<path stroke="'+l.color+'" stroke-width="'+l.widths[i+1]+'" d="M'+l.points[i]+' L'+pt+'"/>\n').join('')
@@ -29,10 +39,12 @@ const validCoord=n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=LIMIT&
 const validPoint=p=>Array.isArray(p)&&p.length===2&&p.every(validCoord)
 const cleanText=s=>typeof s==='string'&&s.length>0&&s.length<=2000&&![...s].some(c=>{const n=c.charCodeAt(0);return n<9||n>10&&n<32||n>=65534})
 function esc(s){return s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')}
+function escAttr(s){return esc(s).replaceAll('"','&quot;')}
+function unescAttr(s){return s.replaceAll('&quot;','"').replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&')}
 function svgText(l){
   const [[x,y],[u,v]]=l.points
   const spans=l.text.split('\n').map((row,i)=>'<tspan x="'+x+'" y="'+(y+l.size+i*Math.round(l.size*1.35))+'">'+esc(row)+'</tspan>').join('')
-  return '<text id="s'+l.id+'" data-box="'+[x,y,u,v].join(',')+'" fill="'+l.color+'" font-size="'+l.size+'" font-family="sans-serif" xml:space="preserve">'+spans+'</text>\n'
+  return '<text id="s'+l.id+'"'+(l.locked?' data-lock="1"':'')+(l.latex?' data-latex="'+escAttr(l.latex)+'"':'')+' data-box="'+[x,y,u,v].join(',')+'" fill="'+l.color+'" font-size="'+l.size+'" font-family="sans-serif" xml:space="preserve">'+spans+'</text>\n'
 }
 function extent(lines){
   const {left,top,right,bottom}=bounds(lines)
@@ -88,31 +100,40 @@ function decode(data) {
   const base=data.match(/data-base="(640|1280|1920|2560)"/)
   if(base)lines.height=Number(base[1])
   const order=new Map()
-  for(const m of data.matchAll(/<text id="s([a-f0-9]{24})" data-box="([-0-9,]+)" fill="(#[a-f0-9]{6})" font-size="(18|24|32|40|56|72)" font-family="sans-serif" xml:space="preserve">([^\n]*)<\/text>/g)){
-    const [,id,box,color,size,body]=m
+  for(const m of data.matchAll(/<text id="s([a-f0-9]{24})"( data-lock="1")?(?: data-latex="([^"]*)")? data-box="(-?\d+(?:\.\d)?,-?\d+(?:\.\d)?,-?\d+(?:\.\d)?,-?\d+(?:\.\d)?)" fill="(#[a-f0-9]{6})" font-size="(18|24|32|40|56|72)" font-family="sans-serif" xml:space="preserve">([^\n]*)<\/text>/g)){
+    const [,id,locked,rawLatex,box,color,size,body]=m
     const [x,y,u,v]=box.split(',').map(Number)
     const text=Array.from(body.matchAll(/<tspan [^>]+>([^<]*)<\/tspan>/g),span=>span[1].replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&')).join('\n')
-    if(!cleanText(text)||!validPoint([x,y])||!validPoint([u,v]))throw Error(t('画板数据无效'))
-    lines.push({id,text,color,size:Number(size),width:1,points:[[x,y],[u,v]]})
+    const latex=rawLatex!==undefined?unescAttr(rawLatex):undefined
+    if(!cleanText(text)||(latex!==undefined&&!cleanText(latex))||!validPoint([x,y])||!validPoint([u,v]))throw Error(t('画板数据无效'))
+    lines.push({id,locked:locked?true:undefined,latex,text,color,size:Number(size),width:1,points:[[x,y],[u,v]]})
     order.set(id,m.index)
   }
-  for(const match of data.matchAll(/<rect id="s([a-f0-9]{24})" x="(-?\d+(?:\.\d)?)" y="(-?\d+(?:\.\d)?)" width="(\d+(?:\.\d)?)" height="(\d+(?:\.\d)?)" rx="(12|24)"(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"(?: stroke-dasharray="(18,12|1,12)")?\/>/g)){
-    const [,id,rxX,rxY,rw,rh,rx,fill,color,width,pattern]=match
+  for(const match of data.matchAll(/<rect id="s([a-f0-9]{24})"( data-lock="1")? x="(-?\d+(?:\.\d)?)" y="(-?\d+(?:\.\d)?)" width="(\d+(?:\.\d)?)" height="(\d+(?:\.\d)?)" rx="(12|24)"(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"(?: stroke-dasharray="(18,12|1,12)")?\/>/g)){
+    const [,id,locked,rxX,rxY,rw,rh,rx,fill,color,width,pattern]=match
     const x=Number(rxX),y=Number(rxY),w=Number(rw),h=Number(rh)
     const pairs=geometry('rect',[x,y],[round1(x+w),round1(y+h)])
     if(!pairs.every(validPoint))throw Error(t('坐标超出画板'))
     order.set(id,match.index)
-    lines.push({id,fill:fill||undefined,rx:Number(rx),dash:pattern?(pattern==="18,12"?1:2):undefined,color,width:Number(width),marker:false,points:pairs})
+    lines.push({id,locked:locked?true:undefined,fill:fill||undefined,rx:Number(rx),dash:pattern?(pattern==="18,12"?1:2):undefined,color,width:Number(width),marker:false,points:pairs})
   }
-  for (const match of data.matchAll(/(?:<g visibility="hidden" data-widths="([0-9,]+)">)?<polyline id="s([a-f0-9]{24})"(?: data-link="((?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3]))")?(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"( stroke-opacity="0\.42")?(?: stroke-dasharray="(18,12|1,12)")? points="([-0-9., ]+)"\/>/g)) {
-    const [,pressure,id,link,fill,color,width,opacity,pattern,points]=match
+  for(const match of data.matchAll(/<ellipse id="s([a-f0-9]{24})"( data-lock="1")? cx="(-?\d+(?:\.\d)?)" cy="(-?\d+(?:\.\d)?)" rx="(\d+(?:\.\d)?)" ry="(\d+(?:\.\d)?)"(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"(?: stroke-dasharray="(18,12|1,12)")?\/>/g)){
+    const [,id,locked,scx,scy,srx,sry,fill,color,width,pattern]=match
+    const cx=Number(scx),cy=Number(scy),rx=Number(srx),ry=Number(sry)
+    const pairs=geometry('oval',[round1(cx-rx),round1(cy-ry)],[round1(cx+rx),round1(cy+ry)])
+    if(!pairs.every(validPoint))throw Error(t('坐标超出画板'))
+    order.set(id,match.index)
+    lines.push({id,locked:locked?true:undefined,fill:fill||undefined,dash:pattern?(pattern==="18,12"?1:2):undefined,color,width:Number(width),marker:false,points:pairs})
+  }
+  for (const match of data.matchAll(/(?:<g visibility="hidden" data-widths="([0-9,]+)">)?<polyline id="s([a-f0-9]{24})"( data-lock="1")?(?: data-link="((?:_|[a-f0-9]{24}[0-3]):(?:_|[a-f0-9]{24}[0-3]))")?(?: fill="(#[a-f0-9]{6})" fill-opacity="0\.85")? stroke="(#[a-f0-9]{6})" stroke-width="(\d+)"( stroke-opacity="0\.42")?(?: stroke-dasharray="(18,12|1,12)")? points="([-0-9., ]+)"\/>/g)) {
+    const [,pressure,id,locked,link,fill,color,width,opacity,pattern,points]=match
     order.set(id,match.index)
     const pairs = points.split(' ').map(p => p.split(',').map(Number))
     if (pairs.some(p=>p.length!==2 || !p.every(Number.isFinite))) throw Error(t('坐标异常'))
     const widths=pressure?.split(',').map(Number)
     if(widths&&(widths.length!==pairs.length||widths.some(w=>!Number.isInteger(w)||w<1||w>32)))throw Error(t('压感异常'))
     if(!pairs.every(validPoint))throw Error(t('坐标超出画板'))
-    lines.push({id,link,fill:fill||undefined,dash:pattern?(pattern==="18,12"?1:2):undefined,widths,color,width:Number(width),marker:!!opacity,points:pairs})
+    lines.push({id,locked:locked?true:undefined,link,fill:fill||undefined,dash:pattern?(pattern==="18,12"?1:2):undefined,widths,color,width:Number(width),marker:!!opacity,points:pairs})
   }
   lines.sort((a,b)=>order.get(a.id)-order.get(b.id))
   if (encode(lines)!==data) throw Error(t('文件格式已改变，停止写入'))

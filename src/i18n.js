@@ -10,7 +10,7 @@ function settingsLocale(plugin){
   return {value,chinese:zh,tr:(cn,en)=>zh?cn:en,t:key=>zh?key:english[key]??key}
 }
 const english={
-  '文本框':'Text box','输入文字':'Type here','字号':'Font size','文字颜色':'Text color','保存文字':'Save text','删除文字':'Delete text',
+  "文本框": "Text box","公式": "Math formula","输入文字": "Type here","字号": "Font size","文字颜色": "Text color","保存文字": "Save text","删除文字": "Delete text",
   '画板已变化，请重新打开文本框':'Board changed. Reopen the text box.',
   '适应全部':'Fit all','平移画布':'Pan board','文字与自由画布':'Text and free canvas',
   "坐标异常": "Invalid coordinates",
@@ -31,6 +31,7 @@ const english={
   "方格": "Grid",
   "横线": "Ruled",
   "白纸": "Plain",
+  "康奈尔": "Cornell",
   "书写": "Draw",
   "图形": "Shapes",
   "画笔": "Pen",
@@ -45,6 +46,8 @@ const english={
   "箭头": "Arrow",
   "矩形": "Rectangle",
   "椭圆": "Ellipse",
+  "菱形": "Diamond",
+  "便签": "Sticky note",
   "撤销": "Undo",
   "重做": "Redo",
   "放大书写": "Expand board",

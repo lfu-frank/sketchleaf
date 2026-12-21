@@ -1,98 +1,46 @@
 # Sketchleaf
 
-Draw diagrams and handwritten notes between paragraphs in Obsidian. Each board is an editable SVG in your vault. Drawing and export work offline without an account.
+[Install in Obsidian](https://community.obsidian.md/plugins/sketchleaf) · [简体中文](README.zh-CN.md) · [User guide](docs/guide.md) · [Release notes](CHANGELOG.md)
 
-[Install from Obsidian Community](https://community.obsidian.md/plugins/sketchleaf) · [User guide](docs/guide.md) · [简体中文](README.zh-CN.md) · [Release notes](CHANGELOG.md)
+## Why I built Sketchleaf
 
-![Desktop board with a binary tree, drawing tools on the left and a minimap in the lower right](https://raw.githubusercontent.com/lfu-frank/sketchleaf/main/docs/desktop.png)
+I type most of my notes on a computer. When I need a fraction, a sketch or a diagram, I’d rather pick up a pen than try to draw with a mouse. I built Sketchleaf as a lightweight way to keep typing on my computer and write on my iPad, right in the same Obsidian note.
 
-> **Upgrading to 0.44.3?** If you paired through vault files, finish saving on both devices before updating. Then forget the old pairing on both devices and [scan a new QR code](#use-a-mac-and-ipad-without-cloudflare). Existing LAN and Worker pairings keep working. [Recovery steps](docs/guide.md#connection-settings)
+**Try it.** Install and enable Sketchleaf in Community plugins (Obsidian 1.8.7+). In Live Preview, place the cursor on a blank line and run **Sketchleaf: Insert drawing board** from the command palette. Draw, select **Done**, and use **Edit** to continue later.
 
-## Draw your first board
+![A binary tree drawn inside an Obsidian note](https://raw.githubusercontent.com/lfu-frank/sketchleaf/main/docs/desktop.png)
 
-1. In Obsidian **1.8.7 or later**, open **Settings → Community plugins → Browse**. Search for **Sketchleaf**, install it and enable it.
-2. In Live Preview, place the cursor on a blank line. Open the command palette and run **Sketchleaf: Insert drawing board**.
-3. Choose the pen to write, or try **Diagram templates → Binary tree** on desktop. On a tablet, open templates from **More**. Use the pointer to move a node and watch the arrows follow.
-4. Select **Done** to return to the note. Select **Edit** in Live Preview or Reading view to continue.
+## Share a board over Wi-Fi
 
-Boards open with the pointer selected. Try these controls on your first diagram.
+1. Open the same synced vault on both devices, join the same Wi-Fi and enable **Live editing** on both. A wired computer on the same local network also works.
+2. On the computer, go to **Settings → Sketchleaf → Device connection → Show QR**. Scan with the iPad camera and confirm within three minutes. Pair only trusted devices, as either can edit boards across the vault.
+3. Once connected, open the same board. **Tap Done to share your changes.** Each device keeps its strokes private until you submit them. The other device then sees the update immediately, and the scanning device saves the SVG.
 
-| Action | Desktop | Tablet |
-| --- | --- | --- |
-| Write | Press `P` and drag | Select the pen and write with a stylus. Tap the pen again for color and width. |
-| Edit a label | Select a shape and press Enter | Double-tap the shape with the pointer |
-| Pan and zoom | Hold Space and drag, scroll to zoom | Drag with one finger, pinch with two |
-| Export PNG or SVG | Open **Export or copy image** | Open **More → Export** |
+For a full-screen writing surface, tap **Start companion** on iPad, then **Write on iPad** on the computer. Keep your usual vault sync for notes and saved files. Local pairing needs no server. [Optional Cloudflare pairing (Beta)](relay/README.md) helps when the computer cannot host the local pairing service.
 
-<details>
-<summary>See the tablet toolbar and shape picker</summary>
+## Turn handwriting into LaTeX
 
-![Tablet layout with the Shapes menu open beside a Start, Process and End flowchart](https://raw.githubusercontent.com/lfu-frank/sketchleaf/main/docs/tablet.png)
+1. In **Settings → Sketchleaf → LaTeX handwriting recognition**, choose Gemini, Qwen or OpenAI, select a model, enter your API key and click **Save**. Use **Test** to check the connection.
+2. Select a handwritten equation and choose **Convert handwriting to LaTeX with AI**. Review the preview before replacing the ink. In Formula Studio on iPad, circle a misread exponent and rewrite just that part.
 
-</details>
+AI recognition sends an image of the selected handwriting to your provider, which may charge for recognition and tests. Keys use Obsidian secret storage. **Sync to device** sends the saved configuration **including your key** to the paired device over the encrypted connection. Confirm on the receiving device to save it. You can draw, keep the original ink or type LaTeX offline.
 
-## Settings
+## Other tools
 
-Open **Settings → Sketchleaf**. The defaults work for drawing on one device. Tablet controls appear in tablet mode.
+- **Write and sketch.** Use pressure-sensitive ink, highlighters and an eraser. On iPad, write with Apple Pencil, pan with a finger and pinch to zoom.
+- **Build diagrams.** Search 14 templates, including mind maps and flowcharts. Select a shape and tap **+** to add a connected node. Arrows follow as you move shapes.
+- **Reuse a drawing.** Copy or export the whole board or just a selection as PNG or SVG. Back up the editable SVGs in your vault’s `Sketchleaf/` folder. Removing a board from a note leaves its file in place.
 
-<details>
-<summary>Input, paper and pen settings</summary>
+![Tablet drawing tools and a flowchart](https://raw.githubusercontent.com/lfu-frank/sketchleaf/main/docs/tablet.png)
 
-Language, input, appearance, dock position and palm rejection are saved on this device.
+## Settings at a glance
 
-| Setting | Default | What it changes |
-| --- | --- | --- |
-| Settings language | Follow Obsidian | Choose 简体中文 or English for settings, pairing and diagnostics on this device. Board tools follow Obsidian. |
-| Input mode | Automatic | Override detection with Desktop for mouse and keyboard or Tablet for touch and pen. |
-| Canvas appearance | Follow Obsidian theme | Choose Light paper or Dark canvas. Saved SVGs keep light-paper colors. |
-| Tablet dock position | Left side | Move the toolbar to the right for left-handed writing, or to the bottom. |
-| Enhanced palm rejection | Off | Ignore fingers while using the pen or highlighter. Switch to the hand tool to pan and zoom. |
-| Paper | Dots | Choose Grid, Ruled or Plain instead. Boards with their own paper choice keep it. |
-| Pen color | Black | Start with black, blue, red or green when you reopen a board. |
-| Stroke width | Medium | Choose Fine, Medium or Bold for new strokes after reopening. Existing strokes stay unchanged. |
-| Edit new boards immediately | On | Turn off to insert a board in viewing mode and select Edit later. |
-| Pen pressure | On | Vary stroke width with pressure on supported styluses. |
-| Resume after erasing | Off | On tablets, return to the previous tool after erasing with the stylus. |
-| Hold to straighten | On | Pause for half a second at the end of a nearly straight stroke to straighten it. |
-
-</details>
-
-<details>
-<summary>Device connections, diagnostics and reset</summary>
-
-| Setting or action | When to use it |
+| Section | What you can change |
 | --- | --- |
-| Live editing | On by default. Unpaired devices make no automatic connections. Turn off to pause sharing and keep the pairing. |
-| Device connection | Show QR to pair. Connect resumes a session and Disconnect ends it. |
-| Companion mode | Select Start companion on the paired iPad, then Write on iPad on the Mac to open the chosen board full screen. |
-| Reconnect automatically | On by default after pairing. Turn off to connect manually on startup or resume. |
-| Change device → Forget | Wait for pending saves, then remove the pairing. Drawings and relay settings remain. |
-| New pairing method | Local network by default. Cloudflare Worker (Beta) is optional. |
-| Local network address | When several addresses appear, choose the Mac address reachable from the iPad. |
-| Cloudflare Worker (Beta) | Optional on desktop Obsidian 1.11.4+. Select this method to reveal the address, key and import controls. Save the relay before pairing. |
-| Run diagnostics → Run checks | Test a temporary board and, when available, a connection between two local WebRTC peers. |
-| Restore defaults → Reset | Reset drawing preferences while keeping drawings, per-board paper choices and connection preferences. |
+| LaTeX handwriting recognition | Choose the provider and model, test the key, sync it to a trusted device or clear it. |
+| This device | Choose English or Chinese, input mode and canvas theme. On tablets, position the toolbar and adjust palm rejection. |
+| Board & drawing | Choose plain, dotted, grid, ruled or Cornell paper. Set pen color, width, pressure, hold to straighten, automatic editing and tablet eraser behavior. |
+| Devices | Pair, reconnect automatically, start companion mode or forget a device. Connection options include the local address and optional Worker. |
+| Maintenance & diagnostics | Run checks on a temporary board or reset drawing preferences without deleting drawings. |
 
-</details>
-
-## Use a Mac and iPad without Cloudflare
-
-**Taking turns?** Sync the note and the `Sketchleaf/` folder. Wait for sync to finish before opening the board on the other device. Skip pairing entirely.
-
-**Editing together?** Use **Local network**, the default pairing method. A wired Mac and an iPad on Wi-Fi work together if the network lets them reach each other. Pair only trusted devices because either can edit every board in the vault.
-
-1. Update Sketchleaf on both devices, open the same synced vault and enable **Live editing**. Keep both apps open and allow local network access.
-2. On the Mac, choose **Settings → Sketchleaf → Device connection → Show QR**. Scan with the iPad camera, verify the address and confirm within three minutes.
-3. Once **Connected** appears, open the same board. Tap **Done** on each device to submit its draft. The iPad saves the SVG. Continue syncing notes and SVGs as usual.
-
-Pairing works offline. The Mac opens a temporary listener on a private IPv4 address to exchange encrypted, authenticated messages over local HTTP. It closes once WebRTC connects. Automatic reconnection uses the saved address. [Troubleshoot pairing](docs/guide.md#connection-settings)
-
-If the Mac cannot accept incoming HTTP connections, an [optional Cloudflare Worker (Beta)](relay/README.md) can exchange connection messages. Drawings still travel directly between devices over WebRTC. The Worker cannot bypass network isolation.
-
-## Storage and privacy
-
-- Unpaired boards save automatically. Back up `Sketchleaf/` and exclude it from orphan-file cleaners. Copying a board block reuses the SVG. Deleting the block keeps the file.
-- An optional Worker sees IP addresses, hashed room IDs, tickets, timing and message sizes. Relay import reads only the configuration files you select.
-- **Copy PNG** and **Copy SVG** write to the system clipboard. Copying objects between boards uses Sketchleaf’s internal clipboard.
-
-[Manual installation](docs/guide.md#manual-installation) · [Report an issue](https://github.com/lfu-frank/sketchleaf/issues) · [MIT license](LICENSE)
+[Manual installation](docs/guide.md#manual-installation) · [Connection help](docs/guide.md#connection-settings) · [Report an issue](https://github.com/lfu-frank/sketchleaf/issues) · [MIT license](LICENSE)

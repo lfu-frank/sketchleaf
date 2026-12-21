@@ -2,7 +2,12 @@ const profileKey='sketchleaf:input'
 const palmKey='sketchleaf:pen-only-ink'
 const canvasThemeKey='sketchleaf:canvas-theme'
 const dockPosKey='sketchleaf:pad-dock'
-const darkPalette={'#233048':'#e6edf7','#2563eb':'#60a5fa','#dc4545':'#f87171','#05856c':'#34d399'}
+const eraserHlKey='sketchleaf:eraser-hl-only'
+const penStyleKey='sketchleaf:pen-style'
+const darkPalette={'#233048':'#e6edf7','#2563eb':'#60a5fa','#dc4545':'#f87171','#05856c':'#34d399','#d97706':'#f59e0b','#64748b':'#94a3b8','#7c3aed':'#a78bfa'}
+const noteBorders={'#fef3c7':'#d97706','#dbeafe':'#2563eb','#fee2e2':'#dc4545','#d1fae5':'#05856c','#ede9fe':'#7c3aed','#e2e8f0':'#64748b'}
+const eraserHlOnly=plugin=>localInput(plugin,eraserHlKey)==='yes'
+const penStyleName=plugin=>localInput(plugin,penStyleKey)==='ballpoint'?'ballpoint':'fountain'
 const inkTool=mode=>mode==='pen'||mode==='marker'
 function localInput(plugin,key){
   try{return plugin.app.loadLocalStorage(key)}catch{return null}
@@ -44,11 +49,11 @@ function setInput(plugin,key,value){
     v.draw()
   }
 }
-const keyTools={p:'pen',h:'marker',v:'select',l:'lasso',e:'erase',x:'cut',t:'text',r:'rect',o:'oval',a:'arrow',i:'line',c:'curve'}
+const keyTools={p:'pen',h:'marker',v:'select',l:'lasso',e:'erase',t:'text',m:'math',r:'rect',o:'oval',d:'diamond',n:'note',a:'arrow',i:'line',c:'curve'}
 function constrain(mode,[x,y],point){
   const dx=point[0]-x,dy=point[1]-y
   let u=dx,v=dy
-  if(mode==='rect'||mode==='oval'){
+  if(['rect','oval','diamond','note'].includes(mode)){
     const side=Math.max(Math.abs(dx),Math.abs(dy))
     u=dx<0?-side:side
     v=dy<0?-side:side
@@ -118,6 +123,12 @@ function desktopInput(panel){
       return
     }
     if(!mod&&key==='enter'&&e.target===canvas&&panel.selected.size&&!panel.board.waiting){
+      const route=panel.selectedRoute()
+      if(route){
+        e.preventDefault();e.stopPropagation()
+        panel.editText(edgeLabelCenter(route),route.line)
+        return
+      }
       const items=panel.selection()
       const hosts=items.filter(l=>ports(l).length===4)
       const texts=items.filter(l=>l.text)
@@ -129,7 +140,8 @@ function desktopInput(panel){
       }
       if(items.length===1&&texts.length===1){
         e.preventDefault();e.stopPropagation()
-        panel.editText(texts[0].points[0])
+        if(texts[0].latex)panel.editMath(texts[0].points[0],texts[0])
+        else panel.editText(texts[0].points[0])
         return
       }
     }
@@ -137,6 +149,35 @@ function desktopInput(panel){
       if(key==='g'&&panel.selection().length){
         e.preventDefault();e.stopPropagation()
         if(!e.repeat)panel.arrange(e.shiftKey?'ungroup':'group')
+        return
+      }
+      if(key==='l'&&e.shiftKey&&panel.selection().length){
+        e.preventDefault();e.stopPropagation()
+        if(!e.repeat)panel.arrange('toggleLock')
+        return
+      }
+      if(key==='0'){
+        e.preventDefault();e.stopPropagation()
+        const center={x:panel.viewW/2,y:panel.viewH/2}
+        panel.zoomTo(1,center,center)
+        panel.showToast?.('100%')
+        return
+      }
+      if(key==='1'){
+        e.preventDefault();e.stopPropagation()
+        panel.fit()
+        return
+      }
+      if(key==='='||key==='+'){
+        e.preventDefault();e.stopPropagation()
+        const center={x:panel.viewW/2,y:panel.viewH/2}
+        panel.zoomTo(panel.zoom*1.25,center,center)
+        return
+      }
+      if(key==='-'){
+        e.preventDefault();e.stopPropagation()
+        const center={x:panel.viewW/2,y:panel.viewH/2}
+        panel.zoomTo(panel.zoom/1.25,center,center)
         return
       }
       if(key==='a'&&e.target===canvas){
@@ -167,7 +208,24 @@ function desktopInput(panel){
       if(!e.repeat)panel.arrange(e.shiftKey||key==='{'?'back':'down')
       return
     }else if(key==='?')action=panel.helpBtn
-    else if(Object.hasOwn(keyTools,key)){
+    else if(!mod&&!e.shiftKey&&['1','2','3','4'].includes(key)){
+      const idx=Number(key)-1
+      e.preventDefault();e.stopPropagation()
+      if(!e.repeat){
+        if(panel.prefs.mode==='select'&&panel.selection().length&&!panel.board.waiting){
+          panel.arrange('ink'+idx)
+          panel.draw()
+        }else if(panel.prefs.mode==='marker'){
+          panel.prefs.marker=idx
+          panel.draw()
+        }else{
+          panel.prefs.ink=idx
+          panel.draw()
+        }
+        panel.showToast?.((panel.prefs.mode==='marker'?[t('柠檬黄'),t('天蓝'),t('粉色'),t('薄荷绿')]:pens)[idx])
+      }
+      return
+    }else if(Object.hasOwn(keyTools,key)){
       const mode=keyTools[key]
       action=panel.tools.get(mode)
     }
@@ -186,12 +244,14 @@ function showKeys(panel){
   const d=panel.helpDialog=panel.root.ownerDocument.body.createEl('dialog',{cls:'ii-dialog ii-pair ii-keys'})
   d.createEl('h3').textContent=tr('电脑操作','Desktop controls')
   for(const [keys,cn,en] of [
-    ['P · H · T','画笔 · 荧光笔 · 文字','Pen · Marker · Text'],
-    ['E · X','整笔擦除 · 局部擦除','Erase · Cut'],
+    ['P · H · T · M','画笔 · 荧光笔 · 文字 · 公式','Pen · Marker · Text · Formula'],
+    ['1 · 2 · 3 · 4','快速切换 4 种颜色（选中时改对象色）','Switch 4 ink colors (recolors selection)'],
+    ['E','擦除','Erase'],
     ['V · L','框选 · 套索','Select · Lasso'],
-    ['R · O · I · A','矩形 · 椭圆 · 直线 · 箭头','Rectangle · Oval · Line · Arrow'],
+    ['R · O · D · N','矩形 · 椭圆 · 菱形 · 便签','Rectangle · Oval · Diamond · Note'],
+    ['I · A · C','直线 · 箭头 · 曲线','Line · Arrow · Curve'],
     ['F · Esc','适应全部 · 取消选择或完成','Fit all · Deselect or finish'],
-    ['Enter','编辑选中图形或文字标签','Edit label of selected shape/text'],
+    ['Enter','编辑选中图形、连线或文字标签','Edit label of selected shape, edge or text'],
     [tr('Shift + 点击 / 拖动','Shift + click / drag'),'多选 · 约束方向或比例','Toggle selection · Constrain drag'],
     [tr('⌘/Ctrl + 拖动','Cmd/Ctrl + drag'),'临时关闭智能吸附','Temporarily disable snapping'],
     [tr('⌥/Alt + 拖动','Alt + drag'),'拖动复制选区','Drag a duplicate'],
@@ -199,10 +259,14 @@ function showKeys(panel){
     ['⌘/Ctrl + A','全选画板内容','Select all on board'],
     ['⌘/Ctrl + Z','撤销，加 Shift 重做','Undo, add Shift to redo'],
     ['⌘/Ctrl + C / X / V','复制、剪切、粘贴画板对象','Copy, cut, paste board objects'],
-    ['C','曲线','Curve'],
+    [tr('悬停端口拖到空白','Drag port to blank'),'自动创建相连子节点（Alt 仅画箭头）','Auto-create linked node (Alt for arrow only)'],
     ['⌘/Ctrl + D · Delete','复制选区 · 删除选区','Duplicate · Delete selection'],
+    ['⇧⌘/Ctrl + L','锁定 / 解锁选区','Lock / unlock selection'],
     ['[ / ] · Shift + [ / ]','图层下移/上移 · 置底/置顶','Layer down/up · Back/front'],
-    [tr('右键 / 中键 / 空格','Right / Middle / Space'), '平移画布','Pan'],
+    ['⌘/Ctrl + 0 / 1 / ±','100% · 适应全部 · 缩放','100% · Fit all · Zoom'],
+    [tr('双击空白 / 右键','Double-click / Right-click'),'新建文字 · 打开上下文菜单','New text · Context menu'],
+    [tr('从右往左框选','Drag right-to-left'),'接触即选中（绿框 Crossing）','Crossing select (green box)'],
+    [tr('右键拖动 / 中键 / 空格','Right drag / Middle / Space'), '平移画布','Pan'],
     [tr('滚轮 / 捏合','Wheel / Pinch'),'以指针为中心缩放','Zoom at pointer']
   ]){
     const row=d.createDiv()
@@ -331,22 +395,24 @@ function installZoom(panel){
     const wasTap=tap.starts.delete(e.pointerId)
     if(wasTap&&e.type!=='pointerup')tap.moved=true
     if(drag?.id===e.pointerId){
-      if(tap.max<2&&drag.pick&&e.type==='pointerup'&&Math.hypot(e.clientX-drag.x,e.clientY-drag.y)<6){
+      const moved=Math.hypot(e.clientX-drag.x,e.clientY-drag.y)
+      if(drag.rightClick&&e.type==='pointerup'&&moved<6&&panel.editing&&!panel.tablet){
+        panel.lastRightMenuAt=Date.now()
+        panel.showContextMenu?.(e.clientX,e.clientY)
+      }else if(tap.max<2&&drag.pick&&e.type==='pointerup'&&moved<6){
         const hit=panel.hit(drag.pick,12)
         const now=Date.now()
-        const isDbl=hit&&panel.lastTap?.id===hit.id&&now-panel.lastTap.at<380&&(hit.text||ports(hit).length===4)
+        const hitRoute=hit&&routeInfo(hit)
+        const isDbl=hit&&panel.lastTap?.id===hit.id&&now-panel.lastTap.at<380&&(hit.text||ports(hit).length===4||!!hitRoute)
         panel.lastTap=hit?{id:hit.id,at:now}:null
         if(isDbl){
           panel.lastTap=null
           panel.selected.clear()
-          panel.editText(drag.pick.map(Math.round),hit.text?null:hit)
-        }else{
+          if(hit.latex)panel.editMath(hit.points[0],hit)
+          else panel.editText(hitRoute?edgeLabelCenter(hitRoute):drag.pick.map(Math.round),hit.text?null:hit)
+        }else if(panel.prefs.mode==='select'||panel.prefs.mode==='lasso'){
           panel.selected.clear()
-          if(hit){
-            panel.prefs.mode='select'
-            panel.shapePage=panel.prefs.shapePage=false
-            panel.selected.add(hit.id)
-          }
+          if(hit)panel.selected.add(hit.id)
           panel.draw()
         }
       }
@@ -440,7 +506,7 @@ function installZoom(panel){
     if(panel.prefs.mode==='pan'||mousePan||fingerPan){
       if(panel.tablet&&(panel.drawerMode||panel.moreOpen)){panel.drawerMode=null;panel.moreOpen=false;panel.draw()}
       if(!touch)canvas.focus({preventScroll:true})
-      drag={id:e.pointerId,touch,at,pick,x:e.clientX,y:e.clientY}
+      drag={id:e.pointerId,touch,at,pick,x:e.clientX,y:e.clientY,rightClick:mousePan&&e.button===2}
       capture(canvas,e.pointerId)
       stop(e)
     }else if(touch){
@@ -521,7 +587,10 @@ function installZoom(panel){
     }
   },true)
   canvas.addEventListener('contextmenu',e=>{
-    if(panel.editing&&!panel.tablet){e.preventDefault();e.stopPropagation()}
+    if(panel.editing&&!panel.tablet){
+      e.preventDefault();e.stopPropagation()
+      if(!drag&&Date.now()-(panel.lastRightMenuAt||0)>300)panel.showContextMenu?.(e.clientX,e.clientY)
+    }
   })
   canvas.addEventListener('wheel',e=>{
     const focused=!panel.tablet&&canvas.ownerDocument.activeElement===canvas
@@ -548,47 +617,4 @@ function loadPens(plugin){
 function penName(p){
   const palette=p.mode==='marker'?[t('柠檬黄'),t('天蓝'),t('粉色'),t('薄荷绿')]:pens
   return [p.mode==='marker'?t('荧光笔'):t('画笔'),palette[p.color],({2:t('细'),4:t('中'),8:t('粗')})[p.width]].join(' · ')
-}
-const libraryKey='sketchleaf:templates:1'
-function diagram(type,ctx){
-  const lines=[]
-  const stroke=(points,group,color=colors[0])=>{
-    const l={id:memberId(group),points,color,width:4}
-    lines.push(l)
-    return l
-  }
-  const node=(x,y,label,shape='rect',split=false)=>{
-    const key=newGroup(),w=shape==='oval'?152:206,h=split?156:96
-    const box=stroke(geometry(shape,[x-w/2,y-h/2],[x+w/2,y+h/2]),key)
-    const write=(text,cy)=>{
-      ctx.save();ctx.font='32px sans-serif'
-      const half=Math.ceil(ctx.measureText(text).width/2)+2
-      ctx.restore()
-      const l=stroke([[x-half,cy-21],[x+half,cy+22]],key)
-      Object.assign(l,{text,size:32,width:1})
-    }
-    if(split){
-      stroke([[x-w/2,y],[x+w/2,y]],key)
-      write(label,y-39);write('pointer',y+39)
-    }else write(label,y)
-    return box
-  }
-  const edge=(a,b,i=1,j=3)=>{
-    const l=stroke(routed(ports(a)[i],ports(b)[j],'direct','end'),null,colors[1])
-    l.link=a.id+i+':'+b.id+j
-  }
-  if(type==='tree'){
-    const nodes=[[600,100],[354,320],[846,320],[180,540],[480,540],[720,540],[1020,540]]
-      .map(([x,y],i)=>node(x,y,String([8,4,12,2,6,10,14][i]),'oval'))
-    for(let i=1;i<nodes.length;i++)edge(nodes[(i-1)>>1],nodes[i],2,0)
-  }else if(type==='list'){
-    const nodes=[230,600,970].map(x=>node(x,320,'data','rect',true))
-    edge(nodes[0],nodes[1]);edge(nodes[1],nodes[2])
-  }else{
-    const start=node(210,320,tr('开始','Start'),'oval')
-    const action=node(600,320,tr('处理','Process'))
-    const end=node(990,320,tr('结束','End'),'oval')
-    edge(start,action);edge(action,end)
-  }
-  return lines
 }

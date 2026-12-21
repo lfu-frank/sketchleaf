@@ -8,7 +8,7 @@ function near([x,y],line,radius) {
   })
 }
 const paths=['line','arrow','curve']
-const shapes=[...paths,'rect','oval']
+const shapes=[...paths,'rect','oval','diamond','note']
 // Store free routes as ordinary polylines so existing SVG readers can open them.
 function routed(start,end,route,heads,bend){
   const [x,y]=start,[u,v]=end,dx=u-x,dy=v-y
@@ -27,6 +27,9 @@ function routed(start,end,route,heads,bend){
   else if(route==='step'){
     const mid=Math.round((x+u)/2)
     body=[start,[mid,y],[mid,v],end]
+  }else if(route==='stepV'){
+    const mid=Math.round((y+v)/2)
+    body=[start,[x,mid],[u,mid],end]
   }
   // Use the tangent at each tip, including when an elbow segment collapses.
   function tip(points){
@@ -44,11 +47,23 @@ function routed(start,end,route,heads,bend){
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v))
 function geometry(mode,start,end,height=640) {
   const [x,y]=start,[u,v]=end
-  if(mode==='rect')return [start,[u,y],end,[x,v],start]
-  if(mode==='oval')return Array.from({length:81},(_,i)=>{
-    const angle=i*Math.PI/40
-    return [Math.round((x+u+(u-x)*Math.cos(angle))/2),Math.round((y+v+(v-y)*Math.sin(angle))/2)]
-  })
+  if(mode==='rect'||mode==='note')return [start,[u,y],end,[x,v],start]
+  if(mode==='diamond'){
+    const cx=Math.round((x+u)/2),cy=Math.round((y+v)/2)
+    return [[cx,y],[u,cy],[cx,v],[x,cy],[cx,y]]
+  }
+  if(mode==='oval'){
+    const left=Math.min(x,u),right=Math.max(x,u),top=Math.min(y,v),bottom=Math.max(y,v)
+    const cx=(left+right)/2,cy=(top+bottom)/2,rx=(right-left)/2,ry=(bottom-top)/2
+    return Array.from({length:81},(_,i)=>{
+      if(i===0||i===80)return [round1(right),round1(cy)]
+      if(i===20)return [round1(cx),round1(bottom)]
+      if(i===40)return [round1(left),round1(cy)]
+      if(i===60)return [round1(cx),round1(top)]
+      const angle=i*Math.PI/40
+      return [round1(cx+rx*Math.cos(angle)),round1(cy+ry*Math.sin(angle))]
+    })
+  }
   if(mode==='arrow'){
     const theta=Math.atan2(v-y,u-x),len=Math.min(26,Math.hypot(v-y,u-x)*0.35)
     const wing=d=>[clamp(Math.round(u-len*Math.cos(theta+d)),-LIMIT,LIMIT),clamp(Math.round(v-len*Math.sin(theta+d)),-LIMIT,LIMIT)]
@@ -86,8 +101,40 @@ function offset(lines,dx,dy,height=640){
 const penNames=['墨黑','蓝色','红色','绿色']
 const pens=penNames.map(t)
 const markers=['#ffd426','#51cefc','#ff7aaf','#58de93']
-const paperNames=['点阵','方格','横线','白纸']
+const paperNames=['点阵','方格','横线','白纸','康奈尔']
 const papers=paperNames.map(t)
+function isDiamondShape(l){
+  const p=l?.points
+  if(!l||l.text||l.widths||l.marker||p?.length!==5||p[0][0]!==p[4][0]||p[0][1]!==p[4][1])return false
+  const b=bounds([l]),cx=Math.round((b.left+b.right)/2),cy=Math.round((b.top+b.bottom)/2)
+  return b.right>b.left&&b.bottom>b.top&&!isRectShape(l)&&
+    Math.abs(p[0][0]-cx)<=1&&Math.abs(p[2][0]-cx)<=1&&Math.abs(p[1][1]-cy)<=1&&Math.abs(p[3][1]-cy)<=1
+}
+function straightenHighlight(points){
+  if(points.length<3)return points
+  const {left,top,right,bottom}=bounds([{points}])
+  const w=right-left,h=bottom-top
+  const start=points[0],end=points.at(-1)
+  if(Math.hypot(end[0]-start[0],end[1]-start[1])<28)return points
+  if(!points.every(p=>near(p,{points:[start,end],width:0},Math.max(16,Math.max(w,h)*.15))))return points
+  const [x,y]=start.map(Math.round),[u,v]=end.map(Math.round)
+  return [[x,y],[w<h*.18?x:u,h<w*.18?y:v]]
+}
+function edgeLabelCenter(info){
+  if(!info)return null
+  const pts=info.line.points
+  const i=info.heads==='both'||info.heads==='start'?3:0
+  if(info.mid)return info.mid
+  if((info.route==='step'||info.route==='stepV')&&pts.length>=i+4)return midPoint(pts[i+1],pts[i+2]).map(Math.round)
+  if((info.route==='horizontal'||info.route==='vertical')&&pts.length>=i+3)return pts[i+1]
+  return midPoint(info.start,info.end).map(Math.round)
+}
+function centerTextAt(label,center,group){
+  const tw=label.points[1][0]-label.points[0][0],th=label.points[1][1]-label.points[0][1]
+  const left=clamp(Math.round(center[0]-tw/2),-LIMIT,LIMIT-tw)
+  const top=clamp(Math.round(center[1]-th/2),-LIMIT,LIMIT-th)
+  return {...label,id:memberId(group),points:[[left,top],[left+tw,top+th]]}
+}
 function recognizeArrow(points,height){
   if(points.length<5)return null
   const start=points[0]
@@ -138,7 +185,7 @@ function routeInfo(line){
   for(const heads of ['none','end','start','both']){
     const i=heads==='both'||heads==='start'?3:0
     const j=pts.length-1-(heads==='both'||heads==='end'?3:0)
-    const routes=({1:['direct'],2:['horizontal','vertical'],3:['step'],48:['arc','reverse']})[j-i]
+    const routes=({1:['direct'],2:['horizontal','vertical'],3:['step','stepV'],48:['arc','reverse']})[j-i]
     if(!routes)continue
     const start=pts[i],end=pts[j]
     if(start[0]===end[0]&&start[1]===end[1])continue
@@ -212,6 +259,16 @@ function follow(lines,remove,add,copy,height,retain=false){
     next.points=reroute(info,...endpoints)
     next.link=keys.join(':')
     if(!own){retired.push(l);add.push(next)}
+    const g=groupKey(l),nextInfo=g?routeInfo(next):null
+    if(nextInfo){
+      const center=edgeLabelCenter(nextInfo)
+      for(const lbl of lines){
+        if(!lbl.text||groupKey(lbl)!==g)continue
+        const ownLbl=moved.get(lbl.id)
+        if(ownLbl)Object.assign(ownLbl,centerTextAt(ownLbl,center,groupKey(ownLbl)),{id:ownLbl.id})
+        else if(!copy){retired.push(lbl);add.push(centerTextAt(lbl,center,groupKey(next)))}
+      }
+    }
   }
   return retired
 }
@@ -222,6 +279,21 @@ function polygonContains(path,[x,y]){
     if((b>y)!==(d>y)&&x<(c-a)*(y-b)/(d-b)+a)inPoly=!inPoly
   }
   return inPoly
+}
+function boxIntersectsLine(box,line){
+  if(!overlaps(strokeBounds(line),box,2))return false
+  if(line.text)return true
+  if(line.points.some(pt=>inside(box,pt,2)))return true
+  const corners=[[box.left,box.top],[box.right,box.top],[box.right,box.bottom],[box.left,box.bottom]]
+  if(ports(line).length&&corners.some(c=>polygonContains(line.points,c)))return true
+  const ccw=(p,q,r)=>(r[1]-p[1])*(q[0]-p[0])>(q[1]-p[1])*(r[0]-p[0])
+  const segHit=(a,b,c,d)=>ccw(a,c,d)!==ccw(b,c,d)&&ccw(a,b,c)!==ccw(a,b,d)
+  const edges=[[corners[0],corners[1]],[corners[1],corners[2]],[corners[2],corners[3]],[corners[3],corners[0]]]
+  for(let i=1;i<line.points.length;i++){
+    const p=line.points[i-1],q=line.points[i]
+    for(const [e0,e1] of edges)if(segHit(p,q,e0,e1))return true
+  }
+  return false
 }
 // The SVG page includes empty space for compatibility. Fit only the visible marks.
 function contentView(lines,viewW=1200,viewH=640){
@@ -241,6 +313,34 @@ function contentView(lines,viewW=1200,viewH=640){
 // Draw the pattern in viewport coordinates so its weight survives zoom and paper changes.
 function paintPaper(c,paper,x,y,zoom,viewW=1200,viewH=640,dark=false){
   if(paper===3)return
+  if(paper===4){
+    // Cornell notes stationery: subtle top header band, vertical cue-column divider & infinite ruled notes below.
+    const topBar=(24-y)*zoom,headerY=(104-y)*zoom,cueX=(260-x)*zoom
+    const grid=36*zoom,step=grid*Math.ceil(16/grid)
+    c.save()
+    c.lineWidth=1.2
+    c.strokeStyle=dark?'#2e394b':'#d1ddec'
+    c.beginPath()
+    const firstRow=Math.max(headerY+step,headerY+Math.ceil(Math.max(0,-headerY)/step)*step)
+    for(let j=firstRow;j<viewH;j+=step){c.moveTo(0,j);c.lineTo(viewW,j)}
+    if(topBar>=0&&topBar<=viewH){c.moveTo(0,topBar);c.lineTo(viewW,topBar)}
+    c.stroke()
+    c.beginPath()
+    c.lineWidth=1.6
+    c.strokeStyle=dark?'#60a5fa55':'#3b82f650'
+    if(headerY>=0&&headerY<=viewH){c.moveTo(0,headerY);c.lineTo(viewW,headerY)}
+    c.stroke()
+    if(cueX>=0&&cueX<=viewW){
+      c.beginPath()
+      c.lineWidth=1.6
+      c.strokeStyle=dark?'#fb71854c':'#e11d4848'
+      const cueTop=Math.max(0,headerY)
+      if(cueTop<viewH){c.moveTo(cueX,cueTop);c.lineTo(cueX,viewH)}
+      c.stroke()
+    }
+    c.restore()
+    return
+  }
   const grid=(paper===0?32:40)*zoom
   const step=grid*Math.ceil(16/grid)
   const origin=v=>((-v*zoom%step)+step)%step

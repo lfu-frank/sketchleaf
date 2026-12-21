@@ -4,6 +4,7 @@
   "scripts": {
     "build": "node build.cjs",
     "test": "node build.cjs && node relay/test.mjs && node test.cjs",
+    "test:full": "node build.cjs && node relay/test.mjs && SKETCHLEAF_TEST_LAN=1 node test.cjs",
     "package": "node build.cjs && node package.cjs"
   },
   "devDependencies": {
@@ -11,7 +12,7 @@
     "playwright": "^1.65.1",
     "qrcode-generator": "^2.0.4"
   },
-  "version": "0.44.3",
+  "version": "0.53.0",
   "author": "franklin",
   "license": "MIT"
 }
